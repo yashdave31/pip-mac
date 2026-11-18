@@ -15,7 +15,10 @@ if [ ! -f Resources/AppIcon.icns ]; then
   swift tools/make_icon.swift /tmp/replay.iconset && iconutil -c icns /tmp/replay.iconset -o Resources/AppIcon.icns
 fi
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"
-cp Resources/AppIcon.icns "$CORE/Contents/Resources/"
+# The helper never shows in the Dock, so it gets a small icon (saves ~370 KB of download).
+TMPI=$(mktemp -d); iconutil -c iconset Resources/AppIcon.icns -o "$TMPI/full.iconset"; mkdir "$TMPI/small.iconset"
+for n in icon_16x16 icon_16x16@2x icon_32x32 icon_32x32@2x icon_128x128 icon_128x128@2x; do cp "$TMPI/full.iconset/$n.png" "$TMPI/small.iconset/"; done
+iconutil -c icns "$TMPI/small.iconset" -o "$CORE/Contents/Resources/AppIcon.icns"; rm -rf "$TMPI"
 cp .build/release/Pip "$APP/Contents/MacOS/Pip"
 cp .build/release/PipCore "$CORE/Contents/MacOS/PipCore"
 strip "$APP/Contents/MacOS/Pip" "$CORE/Contents/MacOS/PipCore"
