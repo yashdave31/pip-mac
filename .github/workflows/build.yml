@@ -6,10 +6,21 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Release secrets (repo Settings > Secrets > Actions). Without them the build still runs
+# and produces an ad-hoc signed zip for testing; with them it produces a notarized DMG.
+#   MACOS_CERT_P12       base64 of the "Developer ID Application" .p12
+#   MACOS_CERT_PASSWORD  password of that .p12
+#   SIGN_ID              e.g. "Developer ID Application: Your Name (TEAMID)"
+#   APPLE_ID             Apple ID email used for notarization
+#   APPLE_TEAM_ID        10-character team id
+#   APPLE_APP_PASSWORD   app-specific password for that Apple ID
+
 jobs:
   build:
     runs-on: macos-15   # Apple Silicon; PipTranscribe (FluidAudio) needs macOS 14+
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      HAVE_CERT: ${{ secrets.MACOS_CERT_P12 != '' && secrets.SIGN_ID != '' && secrets.APPLE_ID != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -21,10 +32,28 @@ jobs:
           key: spm-${{ runner.os }}-${{ hashFiles('Package.swift', 'Transcribe/Package.swift', 'Transcribe/Package.resolved') }}
           restore-keys: spm-${{ runner.os }}-
 
+      - name: Import signing certificate
+        if: env.HAVE_CERT == 'true'
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          KC="$RUNNER_TEMP/pip.keychain-db"; PW="$(uuidgen)"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$PW" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$PW" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$PW" "$KC"
+          security list-keychains -d user -s "$KC" login.keychain-db
+          rm "$RUNNER_TEMP/cert.p12"
+
       - name: Build Pip.app
+        env:
+          SIGN_ID: ${{ env.HAVE_CERT == 'true' && secrets.SIGN_ID || '' }}
         run: ./build.sh
 
-      - name: Check the app is signed and complete
+      - name: Check the app is complete
         run: |
           codesign --verify --deep --strict Pip.app
           test -x Pip.app/Contents/Helpers/PipTranscribe
@@ -33,12 +62,31 @@ jobs:
       - name: Self-test request signing
         run: Pip.app/Contents/Helpers/PipCore.app/Contents/MacOS/PipCore --selftest
 
-      - name: Zip
-        run: ditto -c -k --keepParent Pip.app Pip-${{ github.sha }}.zip
+      - name: Make the DMG
+        if: env.HAVE_CERT == 'true'
+        run: |
+          mkdir dmg && cp -R Pip.app dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname Pip -srcfolder dmg -ov -format UDZO Pip.dmg
+          codesign --force --timestamp --sign "${{ secrets.SIGN_ID }}" Pip.dmg
+
+      - name: Notarize and staple
+        if: env.HAVE_CERT == 'true'
+        run: |
+          xcrun notarytool submit Pip.dmg --wait --timeout 40m \
+            --apple-id "${{ secrets.APPLE_ID }}" --team-id "${{ secrets.APPLE_TEAM_ID }}" \
+            --password "${{ secrets.APPLE_APP_PASSWORD }}"
+          xcrun stapler staple Pip.dmg
+          spctl --assess --type open --context context:primary-signature -v Pip.dmg
+
+      - name: Zip (unsigned test build)
+        if: env.HAVE_CERT != 'true'
+        run: ditto -c -k --keepParent Pip.app Pip-test-${{ github.sha }}.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Pip-macOS
-          path: Pip-${{ github.sha }}.zip
+          name: ${{ env.HAVE_CERT == 'true' && 'Pip-notarized-dmg' || 'Pip-test-build' }}
+          path: |
+            Pip.dmg
+            Pip-test-*.zip
           if-no-files-found: error
           retention-days: 30

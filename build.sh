@@ -53,8 +53,18 @@ plist "$CORE/Contents/Info.plist" "ai.skima.recorder" "PipCore" "$MIC" "<key>LSU
 # rebuilds. DEV BUILDS ONLY: for the team, sign with a Developer ID and notarize.
 # The core is signed with the SAME identity as the outer app: macOS attributes its permission requests to the
 # outer app, so the helper has to satisfy the outer app's requirement (its bundle id stays distinct).
-codesign --force --sign - -i ai.skima.replay -r="designated => identifier \"ai.skima.replay\"" "$CORE"
-[ -f "$APP/Contents/Helpers/PipTranscribe" ] && codesign --force --sign - -i ai.skima.replay -r="designated => identifier \"ai.skima.replay\"" "$APP/Contents/Helpers/PipTranscribe"
-codesign --force --sign - -r="designated => identifier \"ai.skima.replay\"" "$APP"
+if [ -n "${SIGN_ID:-}" ]; then
+  # Release: Developer ID + hardened runtime, so Gatekeeper opens it after notarization.
+  ENT=Resources/Pip.entitlements
+  CS=(codesign --force --timestamp --options runtime --entitlements "$ENT" --sign "$SIGN_ID")
+  [ -f "$APP/Contents/Helpers/PipTranscribe" ] && "${CS[@]}" "$APP/Contents/Helpers/PipTranscribe"
+  "${CS[@]}" "$CORE"
+  "${CS[@]}" "$APP"
+else
+  # Local dev: ad-hoc, with an identifier-based requirement so Screen Recording grants survive rebuilds.
+  codesign --force --sign - -i ai.skima.replay -r="designated => identifier \"ai.skima.replay\"" "$CORE"
+  [ -f "$APP/Contents/Helpers/PipTranscribe" ] && codesign --force --sign - -i ai.skima.replay -r="designated => identifier \"ai.skima.replay\"" "$APP/Contents/Helpers/PipTranscribe"
+  codesign --force --sign - -r="designated => identifier \"ai.skima.replay\"" "$APP"
+fi
 codesign --verify --deep --strict "$APP"
 echo "Built $APP  (agent $(du -sh "$APP/Contents/MacOS/Pip" | cut -f1), total $(du -sh "$APP" | cut -f1))"
