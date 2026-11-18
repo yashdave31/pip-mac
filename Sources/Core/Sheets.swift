@@ -66,7 +66,7 @@ struct SettingsView: View {
                     heading("Preferences")
                     ToggleRow(title: "Ask before each recording", detail: "A nudge to tell everyone they're being recorded.", isOn: $ask)
                     ToggleRow(title: "Transcribe calls on this Mac", detail: "Speech turns into text right here on your Mac.", isOn: $transcribe)
-                    ToggleRow(title: "Offer to record when a call starts", detail: "A small prompt appears when Zoom, Teams, Meet or Slack grabs your mic.", isOn: $offerCalls)
+                    ToggleRow(title: "Offer to start and stop with calls", detail: "A small prompt appears when Zoom, Teams, Meet or Slack grabs your mic, and again when the call ends so you can stop.", isOn: $offerCalls)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Recording shortcut").font(.system(size: 13, weight: .semibold))
                         Text("Press it from anywhere to start or stop. Click the box, then press the keys you want.").font(.system(size: 11.5)).foregroundColor(Theme.soft)

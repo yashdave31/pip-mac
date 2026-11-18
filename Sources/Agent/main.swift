@@ -26,6 +26,11 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var offered = false          // already offered during this mic session
     var prompt: NSPanel?
     var promptTimer: Timer?
+    var promptIsEnd = false
+    // end-of-call watch (only while recording)
+    var endTimer: Timer?
+    var callApp = "a call", callSeen = false, endAsked = false
+    var missingSince: Date?
     var controlMenu = NSMenu()
     var animTimer: Timer?, blinkTimer: Timer?
     var appearanceObs: NSKeyValueObservation?
@@ -113,6 +118,9 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
             loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         }
         startCallDetection()
+        if CommandLine.arguments.contains("--debug-end-prompt") {   // dev aid: show the "call ended" question immediately
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showEndPrompt(app: "Zoom") }
+        }
         if CommandLine.arguments.contains("--debug-prompt") {   // dev aid: show the "on a call" offer immediately
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showPrompt(app: "Zoom") }
         }
@@ -129,6 +137,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tick()
         toggleItem.title = (rec ? "Stop recording" : "Start recording") + "  (\(Hotkey.load().label))"
         statusLine.title = status
+        updateEndWatch()
         ticker?.invalidate(); ticker = nil
         if rec { ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() } }
     }
@@ -377,6 +386,38 @@ extension Agent {
         }
     }
 
+    /// While recording: has the call app let go of the mic? Ask once to stop. (Per-process info needs macOS 14.2+, so older Macs never see this.)
+    func updateEndWatch() {
+        let recording = phase == "recording"
+        if !recording {
+            endTimer?.invalidate(); endTimer = nil
+            callSeen = false; endAsked = false; missingSince = nil
+            if promptIsEnd { hidePrompt() }
+            return
+        }
+        guard endTimer == nil else { return }
+        if #available(macOS 14.2, *) {} else { return }
+        callSeen = meetingUsingMic() != nil   // recording started during a call
+        endTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.endWatchTick() }
+    }
+
+    private func endWatchTick() {
+        guard phase == "recording", offerEnabled() else { return }
+        if let app = meetingUsingMic() {
+            callApp = app; callSeen = true; missingSince = nil
+            if endAsked || promptIsEnd { endAsked = false; if promptIsEnd { hidePrompt() } }   // they are back on the call
+            return
+        }
+        guard callSeen, !endAsked else { return }
+        let since = missingSince ?? Date(); missingSince = since
+        // 8 s of silence from the call app: long enough that muting or a reconnect doesn't trigger it
+        if Date().timeIntervalSince(since) >= 8 {
+            endAsked = true
+            NSLog("Pip agent: call ended, asking to stop")
+            showEndPrompt(app: callApp)
+        }
+    }
+
     /// Reads the shared settings file (written by the app) so the "Offer to record" switch takes effect immediately.
     func offerEnabled() -> Bool {
         let f = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SkimaRecorder/config.json")
@@ -386,6 +427,7 @@ extension Agent {
 
     /// Name of a known meeting app currently capturing the mic, if any. (Per-process info needs macOS 14.2+.)
     private func meetingUsingMic() -> String? {
+        if let f = ProcessInfo.processInfo.environment["PIP_FAKE_CALL"], FileManager.default.fileExists(atPath: f) { return "Zoom" }   // dev aid for testing
         guard #available(macOS 14.2, *) else { return "a call" }
         var size: UInt32 = 0
         var list = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
@@ -411,7 +453,24 @@ extension Agent {
     // MARK: the offer: a small panel under the menu bar, kept out of screen shares
 
     func showPrompt(app: String) {
+        let titles = app == "a call" ? ["Something just grabbed your mic", "Something is using your mic", "Sounds like a call is starting"]
+                                     : ["\(app) just grabbed your mic", "\(app) is using your mic", "Sounds like a call on \(app)"]
+        showPanel(titles: titles, subs: ["Want Pip to listen in?", "Should Pip take notes?", "Want this one on record?", "Shall Pip listen in?"],
+                  primary: "Record it", primaryWidth: 88, action: #selector(promptRecord))
+    }
+
+    /// The call ended while Pip is still recording: ask, never stop on its own.
+    func showEndPrompt(app: String) {
+        let who = app == "a call" ? "The call" : app
+        showPanel(titles: ["Looks like the call ended", "\(who) let go of your mic", "Call over?"],
+                  subs: ["Stop recording?", "Want Pip to stop here?", "Ready to stop and write it down?"],
+                  primary: "Stop recording", primaryWidth: 118, action: #selector(promptStop), secondary: "Keep going", secondaryWidth: 92, isEnd: true)
+    }
+
+    func showPanel(titles: [String], subs: [String], primary: String, primaryWidth: CGFloat, action: Selector,
+                   secondary: String = "Not now", secondaryWidth: CGFloat = 70, isEnd: Bool = false) {
         hidePrompt()
+        promptIsEnd = isEnd
         let w: CGFloat = 360, h: CGFloat = 84
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: w, height: h),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -425,12 +484,10 @@ extension Agent {
         box.layer?.borderColor = NSColor(srgbRed: 0.902, green: 0.867, blue: 0.788, alpha: 1).cgColor
 
         let ink = NSColor(srgbRed: 0.118, green: 0.165, blue: 0.133, alpha: 1)
-        let titles = app == "a call" ? ["Something just grabbed your mic", "Something is using your mic", "Sounds like a call is starting"]
-                                     : ["\(app) just grabbed your mic", "\(app) is using your mic", "Sounds like a call on \(app)"]
         let title = NSTextField(labelWithString: titles.randomElement()!)
         title.font = .systemFont(ofSize: 13, weight: .semibold); title.textColor = ink
         title.frame = NSRect(x: 18, y: 50, width: w - 36, height: 18)
-        let sub = NSTextField(labelWithString: ["Want Pip to listen in?", "Should Pip take notes?", "Want this one on record?", "Shall Pip listen in?"].randomElement()!)
+        let sub = NSTextField(labelWithString: subs.randomElement()!)
         sub.font = .systemFont(ofSize: 12); sub.textColor = NSColor(srgbRed: 0.361, green: 0.392, blue: 0.345, alpha: 1)
         sub.frame = NSRect(x: 18, y: 32, width: 170, height: 16)
 
@@ -443,10 +500,10 @@ extension Agent {
             if let border { b.layer?.borderWidth = 1; b.layer?.borderColor = border.cgColor }
             return b
         }
-        let rec = pill("Record it", #selector(promptRecord), fg: .white, bg: NSColor(srgbRed: 0.169, green: 0.478, blue: 0.310, alpha: 1), border: nil, x: w - 180, w: 88)
+        let rec = pill(primary, action, fg: .white, bg: NSColor(srgbRed: 0.169, green: 0.478, blue: 0.310, alpha: 1), border: nil, x: w - 16 - 8 - secondaryWidth - primaryWidth, w: primaryWidth)
         rec.keyEquivalent = "\r"
-        let later = pill("Not now", #selector(hidePromptAction), fg: ink, bg: .white,
-                         border: NSColor(srgbRed: 0.871, green: 0.863, blue: 0.804, alpha: 1), x: w - 86, w: 70)
+        let later = pill(secondary, #selector(hidePromptAction), fg: ink, bg: .white,
+                         border: NSColor(srgbRed: 0.871, green: 0.863, blue: 0.804, alpha: 1), x: w - 16 - secondaryWidth, w: secondaryWidth)
         [title, sub, rec, later].forEach { box.addSubview($0) }
         panel.contentView = box
         if let i = CommandLine.arguments.firstIndex(of: "--dump-offer"), let r = box.bitmapImageRepForCachingDisplay(in: box.bounds) {   // dev aid
@@ -466,9 +523,10 @@ extension Agent {
     }
 
     @objc func promptRecord() { hidePrompt(); toggle() }
+    @objc func promptStop() { hidePrompt(); if phase == "recording" { toggle() } }
     @objc func hidePromptAction() { hidePrompt() }
     func hidePrompt() {
-        promptTimer?.invalidate(); promptTimer = nil
+        promptTimer?.invalidate(); promptTimer = nil; promptIsEnd = false
         prompt?.orderOut(nil); prompt = nil   // free the panel
     }
 }
