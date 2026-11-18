@@ -11,6 +11,7 @@ struct Config: Codable {
     var askConsent = true                      // "tell everyone you're recording" prompt
     var transcribe = true                      // transcribe on this Mac after each call
     var offerCalls = true                      // offer to record when a call app starts using the mic
+    var model = "parakeet-v3"                  // speech engine id: parakeet-v3, parakeet-v2, whisper:<variant>
 
     init() {}
     // tolerant decode so adding a field never wipes saved settings
@@ -24,6 +25,7 @@ struct Config: Codable {
         askConsent = try c.decodeIfPresent(Bool.self, forKey: .askConsent) ?? askConsent
         transcribe = try c.decodeIfPresent(Bool.self, forKey: .transcribe) ?? transcribe
         offerCalls = try c.decodeIfPresent(Bool.self, forKey: .offerCalls) ?? offerCalls
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? model
     }
 
     static let dir: URL = {

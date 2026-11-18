@@ -28,6 +28,7 @@ struct SettingsView: View {
     @State private var ask = true
     @State private var transcribe = true
     @State private var offerCalls = true
+    @State private var model = "parakeet-v3"
     @State private var testing = false
     @State private var result: (ok: Bool, text: String)?
 
@@ -74,7 +75,8 @@ struct SettingsView: View {
 
                     Rectangle().fill(Theme.line2).frame(height: 1).padding(.top, 20)
                     ToggleRow(title: "Ask before each recording", detail: "A nudge to tell everyone they're being recorded.", isOn: $ask)
-                    ToggleRow(title: "Transcribe calls on this Mac", detail: "Speech turns into text right here on your Mac. The first one downloads a 470 MB model, once.", isOn: $transcribe)
+                    ToggleRow(title: "Transcribe calls on this Mac", detail: "Speech turns into text right here on your Mac. Pick the model below.", isOn: $transcribe)
+                    if transcribe { ModelSection(model: $model) }
                     ToggleRow(title: "Offer to record when a call starts", detail: "A small prompt appears when Zoom, Teams, Meet or Slack grabs your mic.", isOn: $offerCalls)
 
                     if let r = result {
@@ -106,7 +108,7 @@ struct SettingsView: View {
     private func load() {
         let c = s.config
         endpoint = c.endpoint; region = c.region; bucket = c.bucket; prefix = c.prefix; access = c.accessKey
-        ask = c.askConsent; transcribe = c.transcribe; offerCalls = c.offerCalls
+        ask = c.askConsent; transcribe = c.transcribe; offerCalls = c.offerCalls; model = c.model
         provider = c.endpoint.contains("googleapis") ? .gcs : (c.endpoint == "s3.amazonaws.com" ? .s3 : .other)
     }
 
@@ -117,7 +119,7 @@ struct SettingsView: View {
         c.bucket = bucket.trimmingCharacters(in: .whitespaces)
         c.prefix = prefix.trimmingCharacters(in: .whitespaces)
         c.accessKey = access.trimmingCharacters(in: .whitespaces)
-        c.askConsent = ask; c.transcribe = transcribe; c.offerCalls = offerCalls
+        c.askConsent = ask; c.transcribe = transcribe; c.offerCalls = offerCalls; c.model = model
         return c
     }
 

@@ -26,11 +26,11 @@ struct DayGroup: Identifiable { let id: String; let title: String; let items: [R
 /// Runs the PipTranscribe helper (Parakeet v3 on this Mac) as a short-lived process.
 enum Transcriber {
     /// nil = success, otherwise the error text.
-    static func run(helper: URL, mic: URL, sys: URL, out: URL) async -> String? {
+    static func run(helper: URL, mic: URL, sys: URL, out: URL, engine: String) async -> String? {
         await withCheckedContinuation { (c: CheckedContinuation<String?, Never>) in
             let p = Process()
             p.executableURL = helper
-            p.arguments = ["--mic", mic.path, "--sys", sys.path, "--out", out.path]
+            p.arguments = ["--mic", mic.path, "--sys", sys.path, "--out", out.path, "--engine", engine, "--models-dir", SpeechModels.dir.path]
             p.qualityOfService = .utility
             let err = Pipe(); p.standardError = err; p.standardOutput = FileHandle.nullDevice
             p.terminationHandler = { proc in
@@ -68,6 +68,10 @@ final class AppState: ObservableObject {
     @Published var micOK = false
     @Published var transcribing: UUID?      // recording being transcribed right now
     @Published var toast: String?
+    @Published var modelDownload: String?   // speech model being downloaded right now
+    @Published var modelProgress = 0.0
+    @Published var modelError: String?
+    @Published var modelTick = 0            // bumped when a download ends so "on this Mac" re-checks
     @Published var renaming: Recording?     // recording whose speakers are being renamed
     @Published var selectedID: UUID?
     @Published var query = ""
@@ -95,7 +99,7 @@ final class AppState: ObservableObject {
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }
-    private var helperURL: URL { Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("PipTranscribe") }
+    var helperURL: URL { Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("PipTranscribe") }
     func stem(_ rec: Recording) -> String { String(rec.file.dropLast(4)) }
     private var current: URL?
     var startedAt: Date?
@@ -268,7 +272,7 @@ final class AppState: ObservableObject {
             logLine("transcribe failed: helper missing at \(helperURL.path)"); return
         }
         transcribing = id
-        let error = await Transcriber.run(helper: helperURL, mic: mic, sys: sys, out: transcriptURL(rec))
+        let error = await Transcriber.run(helper: helperURL, mic: mic, sys: sys, out: transcriptURL(rec), engine: config.model)
         transcribing = nil
         if let e = error {
             update(id) { $0.transcript = .failed; $0.tError = e }
@@ -277,7 +281,7 @@ final class AppState: ObservableObject {
             transcriptCache[stem(rec)] = nil
             update(id) { $0.transcript = .done; $0.tError = nil }
             if let tf = loadTranscript(rec) { update(id) { $0.speakers = Transcript.speakers(tf).count } }
-            try? fm.removeItem(at: mic); try? fm.removeItem(at: sys)
+            if ProcessInfo.processInfo.environment["PIP_KEEP_TRACKS"] == nil { try? fm.removeItem(at: mic); try? fm.removeItem(at: sys) }   // dev aid
             logLine("transcribed \(rec.file)")
         }
     }
