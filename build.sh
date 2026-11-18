@@ -21,6 +21,7 @@ cp .build/release/PipCore "$CORE/Contents/MacOS/PipCore"
 strip "$APP/Contents/MacOS/Pip" "$CORE/Contents/MacOS/PipCore"
 if [ -f Transcribe/.build/release/PipTranscribe ]; then
   cp Transcribe/.build/release/PipTranscribe "$APP/Contents/Helpers/PipTranscribe"
+  strip -x "$APP/Contents/Helpers/PipTranscribe"   # smaller download
 fi
 
 plist() { # $1=path $2=bundle id $3=executable $4=extra keys $5=LSUIElement line (empty = shows in the Dock)
