@@ -36,7 +36,16 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     // MARK: start / stop
 
     /// `tracks`: where to also write the mic-only and call-audio-only tracks (for transcription), or nil.
-    func start(to url: URL, tracks: (mic: URL, sys: URL)? = nil) async throws {
+    /// Encoder settings (hardware H.264). Test knobs: PIP_VBR bits/s (0 = none), PIP_VQ quality 0...1.
+    static func videoProps(_ env: [String: String], sharp: Bool) -> [String: Any] {
+        var p: [String: Any] = [AVVideoMaxKeyFrameIntervalKey: 100, AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel]
+        let br = Int(env["PIP_VBR"] ?? "") ?? (sharp ? 4_000_000 : 1_500_000)
+        if br > 0 { p[AVVideoAverageBitRateKey] = br }
+        if let q = Double(env["PIP_VQ"] ?? "") { p[AVVideoQualityKey] = q }
+        return p
+    }
+
+    func start(to url: URL, tracks: (mic: URL, sys: URL)? = nil, sharp: Bool = true) async throws {
         if #unavailable(macOS 15.0) {
             guard await AVCaptureDevice.requestAccess(for: .audio) else { throw RecError(description: "Microphone permission denied") }
         }
@@ -44,7 +53,12 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else {
             throw RecError(description: "No display found")
         }
-        let w = 1280, h = max(2, Int((Double(w) * Double(display.height) / Double(display.width)) / 2) * 2)
+        let env = ProcessInfo.processInfo.environment   // PIP_VW / PIP_VBR / PIP_VQ: test knobs for tuning video quality
+        // "Sharp": up to 1920 wide (never more than the screen really has). Measured on an M-series Mac: same RAM and CPU as 1280.
+        // "Light": the original 1280, for older machines.
+        let native = Int(Double(display.width) * Double(NSScreen.main?.backingScaleFactor ?? 2))
+        let target = sharp ? min(1920, native) : 1280
+        let w = (Int(env["PIP_VW"] ?? "") ?? target) / 2 * 2, h = max(2, Int((Double(w) * Double(display.height) / Double(display.width)) / 2) * 2)
 
         let cfg = SCStreamConfiguration()
         cfg.width = w; cfg.height = h
@@ -62,9 +76,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         writer.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 1)   // crash-safe file
         let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h,
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 1_500_000,
-                                              AVVideoMaxKeyFrameIntervalKey: 100,
-                                              AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel]])
+            AVVideoCompressionPropertiesKey: Self.videoProps(env, sharp: sharp)])
         let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVNumberOfChannelsKey: 1,
             AVSampleRateKey: 24_000, AVEncoderBitRateKey: 64_000])

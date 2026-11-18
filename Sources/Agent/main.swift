@@ -290,7 +290,8 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func drainIfPending() {
         guard !coreRunning else { return }
-        let dir = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("SkimaRecordings")
+        let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0]
+        let dir = FileManager.default.fileExists(atPath: movies.appendingPathComponent("Pip Recordings").path) ? movies.appendingPathComponent("Pip Recordings") : movies.appendingPathComponent("SkimaRecordings")
         let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
         // With auto-upload off, saved calls just wait for "Upload now"; only wake the app if something still needs transcribing.
         let auto = (try? Data(contentsOf: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SkimaRecorder/config.json")))

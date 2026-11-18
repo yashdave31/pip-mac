@@ -85,6 +85,7 @@ struct CleanupRow: View {
 struct AdvancedSection: View {
     @Binding var model: String
     var transcribe: Bool
+    @Binding var video: String
     @ObservedObject var s = AppState.shared
     @State private var open = ProcessInfo.processInfo.environment["PIP_ADV_OPEN"] != nil   // env only for screenshots
     @State private var note: String?
@@ -107,6 +108,14 @@ struct AdvancedSection: View {
                     if transcribe { ModelSection(model: $model) } else {
                         Text("Turn on transcription in Preferences to choose a speech model.").font(.system(size: 11.5)).foregroundColor(Theme.soft).padding(.vertical, 13)
                     }
+                    Rectangle().fill(Theme.line2).frame(height: 1)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Video quality").font(.system(size: 13, weight: .semibold))
+                        Segmented(options: [("sharp", "Sharp"), ("light", "Light")], selection: $video).frame(maxWidth: 220)
+                        Text(video == "light" ? "1280 pixels wide. Smallest files, easiest on older Macs."
+                                              : "Up to 1920 pixels wide, so text stays readable. Files can be a few times larger on busy screens.")
+                            .font(.system(size: 11.5)).foregroundColor(Theme.soft).fixedSize(horizontal: false, vertical: true)
+                    }.padding(.vertical, 13)
                     Rectangle().fill(Theme.line2).frame(height: 1)
                     Text("Clean up").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.soft).padding(.top, 14)
                     Text("These only touch this Mac. Calls already in your bucket stay there.").font(.system(size: 11.5)).foregroundColor(Theme.soft).padding(.top, 2)

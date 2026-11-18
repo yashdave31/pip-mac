@@ -14,6 +14,7 @@ struct Config: Codable {
     var hotkeyKey = 15                         // Carbon virtual key code of the record shortcut (15 = R)
     var hotkeyMods = 6144                      // Carbon modifiers: control 4096 + option 2048 (+ shift 512, command 256)
     var hotkeyLabel = "⌃⌥R"                    // how the shortcut is shown to the user
+    var videoQuality = "sharp"                 // "sharp" (up to 1920 wide) or "light" (1280 wide, smaller files)
     var autoUpload = true                      // upload right after the call is transcribed; off = upload by hand
     var model = "parakeet-v3"                  // speech engine id: parakeet-v3, parakeet-v2, whisper:<variant>
 
@@ -31,6 +32,7 @@ struct Config: Codable {
         offerCalls = try c.decodeIfPresent(Bool.self, forKey: .offerCalls) ?? offerCalls
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? model
         autoUpload = try c.decodeIfPresent(Bool.self, forKey: .autoUpload) ?? autoUpload
+        videoQuality = try c.decodeIfPresent(String.self, forKey: .videoQuality) ?? videoQuality
         hotkeyKey = try c.decodeIfPresent(Int.self, forKey: .hotkeyKey) ?? hotkeyKey
         hotkeyMods = try c.decodeIfPresent(Int.self, forKey: .hotkeyMods) ?? hotkeyMods
         hotkeyLabel = try c.decodeIfPresent(String.self, forKey: .hotkeyLabel) ?? hotkeyLabel

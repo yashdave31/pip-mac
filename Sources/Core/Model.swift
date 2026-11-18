@@ -88,9 +88,12 @@ final class AppState: ObservableObject {
         r.onUnexpectedStop = { [weak self] in Task { @MainActor in await self?.stop(reason: "Capture ended unexpectedly (display disconnected or sharing stopped). What was recorded so far has been saved.") } }
         return r
     }()
+    /// ~/Movies/Pip Recordings. Older versions used "SkimaRecordings"; that folder is moved over once, nothing is copied or lost.
     let dir: URL = {
-        let d = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("SkimaRecordings")
-        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        let fm = FileManager.default, movies = fm.urls(for: .moviesDirectory, in: .userDomainMask)[0]
+        let d = movies.appendingPathComponent("Pip Recordings"), old = movies.appendingPathComponent("SkimaRecordings")
+        if fm.fileExists(atPath: old.path) && !fm.fileExists(atPath: d.path) { try? fm.moveItem(at: old, to: d) }
+        try? fm.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
     private var historyFile: URL { Config.dir.appendingPathComponent("history.json") }
@@ -204,7 +207,7 @@ final class AppState: ObservableObject {
         do {
             let st = String(url.lastPathComponent.dropLast(4))
             let tracks = config.transcribe ? (mic: workDir.appendingPathComponent(st + ".mic.m4a"), sys: workDir.appendingPathComponent(st + ".sys.m4a")) : nil
-            try await recorder.start(to: url, tracks: tracks)
+            try await recorder.start(to: url, tracks: tracks, sharp: config.videoQuality != "light")
             current = url; startedAt = Date(); elapsed = 0; phase = .recording
             ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 Task { @MainActor in guard let s = self, let t = s.startedAt else { return }; s.elapsed = Date().timeIntervalSince(t) }
