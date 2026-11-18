@@ -27,6 +27,8 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     private var sys: [Float] = [], mic: [Float] = []   // mono FIFOs
     private var startHost = 0.0            // host-clock seconds at session start
     private var framesWritten = 0
+    struct VStats { var seen = 0, noInfo = 0, notComplete = 0, noWriter = 0, notReady = 0, appended = 0, appendFailed = 0; var lastError = "" }
+    private var vStats = VStats()   // where video frames went; logged at stop
     private let maxFifo = 24_000           // 1s cap: bounds latency if a source runs ahead
 
     struct RecError: Error, CustomStringConvertible { let description: String }
@@ -38,7 +40,9 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
     /// `tracks`: where to also write the mic-only and call-audio-only tracks (for transcription), or nil.
     /// Encoder settings (hardware H.264). Test knobs: PIP_VBR bits/s (0 = none), PIP_VQ quality 0...1.
     static func videoProps(_ env: [String: String], sharp: Bool, pixels: Int) -> [String: Any] {
-        var p: [String: Any] = [AVVideoMaxKeyFrameIntervalKey: 100, AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel]
+        // No B-frames: reordering makes the encoder hold several frames back, and screen capture only has a few buffers to give.
+        var p: [String: Any] = [AVVideoMaxKeyFrameIntervalKey: 100, AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                                AVVideoAllowFrameReorderingKey: false]
         // about 0.17 bits per pixel per frame at 10 fps, between 4 and 10 Mbit/s; static screens use far less
         let br = Int(env["PIP_VBR"] ?? "") ?? (sharp ? min(10_000_000, max(4_000_000, Int(Double(pixels) * 10 * 0.17))) : 1_500_000)
         if br > 0 { p[AVVideoAverageBitRateKey] = br }
@@ -81,6 +85,9 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVNumberOfChannelsKey: 1,
             AVSampleRateKey: 24_000, AVEncoderBitRateKey: 64_000])
+        // Live capture: encode each frame as it arrives. Without this the writer holds frames back to interleave with audio,
+        // screen capture runs out of its 3 buffers after a handful of frames, and the video freezes while the audio carries on.
+        vIn.expectsMediaDataInRealTime = true; aIn.expectsMediaDataInRealTime = true
         vIn.expectsMediaDataInRealTime = true; aIn.expectsMediaDataInRealTime = true
         writer.add(vIn); writer.add(aIn)
         guard writer.startWriting() else { throw writer.error ?? RecError(description: "writer failed to start") }
@@ -97,7 +104,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             let t0 = Recorder.hostNow()
             writer.startSession(atSourceTime: t0)
             (self.writer, self.vIn, self.aIn) = (writer, vIn, aIn)
-            startHost = t0.seconds; framesWritten = 0
+            startHost = t0.seconds; framesWritten = 0; vStats = VStats()
             sys = []; mic = []; sysConv = nil; micConv = nil
 
             // never record our own window/menu bar icon
@@ -143,6 +150,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         self.stream = nil; self.writer = nil
         micFile = nil; sysFile = nil   // closes (finalizes) the track files
         trackURLs = []
+        logLine("video frames: \(vStats)")
         vIn.markAsFinished(); aIn.markAsFinished()
         writer.endSession(atSourceTime: Recorder.hostNow())
         await writer.finishWriting()
@@ -159,10 +167,13 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         guard sb.isValid else { return }
         switch type {
         case .screen:
+            vStats.seen += 1
             guard let info = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
-                  let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
-                  let vIn, vIn.isReadyForMoreMediaData, writer?.status == .writing else { return }
-            vIn.append(sb)
+                  let raw = info[.status] as? Int else { vStats.noInfo += 1; return }
+            guard SCFrameStatus(rawValue: raw) == .complete else { vStats.notComplete += 1; return }
+            guard let vIn, writer?.status == .writing else { vStats.noWriter += 1; return }
+            guard vIn.isReadyForMoreMediaData else { vStats.notReady += 1; return }
+            if vIn.append(sb) { vStats.appended += 1 } else { vStats.appendFailed += 1; vStats.lastError = "\(String(describing: writer?.error))" }
         case .audio:
             if let p = pcm(from: sb), let l = toTarget(p, conv: &sysConv) { append(l, mic: false) }
         default:
