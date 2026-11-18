@@ -29,6 +29,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var controlMenu = NSMenu()
     var animTimer: Timer?, blinkTimer: Timer?
     var appearanceObs: NSKeyValueObservation?
+    var visibleObs: NSKeyValueObservation?
     var bobIndex = 0
     struct Frames { let open: NSImage, blink: NSImage, bob: [NSImage] }
     var frameCache: [Bool: Frames] = [:]          // keyed by "menu bar is dark"
@@ -98,6 +99,19 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         drainIfPending()
         refresh()
         registerHotKey()
+        // Settings saved in the app: pick up a new shortcut right away.
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("ai.skima.replay.config"), object: nil, queue: .main) { [weak self] _ in
+            registerHotKey(); self?.refresh()
+        }
+        // The bird always stays on the menu bar: it can't be dragged off, and if anything hides it, it comes back.
+        item.behavior = []; item.isVisible = true
+        visibleObs = item.observe(\.isVisible, options: [.new]) { it, _ in if !it.isVisible { DispatchQueue.main.async { it.isVisible = true } } }
+        // So it's there after a restart too: start at login once. The "Launch at login" switch in the menu turns it off for good.
+        if !UserDefaults.standard.bool(forKey: "loginItemOffered") {
+            UserDefaults.standard.set(true, forKey: "loginItemOffered")
+            try? SMAppService.mainApp.register()
+            loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        }
         startCallDetection()
         if CommandLine.arguments.contains("--debug-prompt") {   // dev aid: show the "on a call" offer immediately
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.showPrompt(app: "Zoom") }
@@ -113,7 +127,7 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         b.window?.sharingType = .none   // keep the menu bar icon out of screen shares
         NSApp.dockTile.badgeLabel = rec ? "REC" : nil   // the Dock icon shows REC while recording
         tick()
-        toggleItem.title = (rec ? "Stop recording" : "Start recording") + "  (⌃⌥R)"
+        toggleItem.title = (rec ? "Stop recording" : "Start recording") + "  (\(Hotkey.load().label))"
         statusLine.title = status
         ticker?.invalidate(); ticker = nil
         if rec { ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() } }
@@ -269,7 +283,11 @@ final class Agent: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !coreRunning else { return }
         let dir = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("SkimaRecordings")
         let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-        if files.contains(where: { $0.hasSuffix(".mp4") }) { send("drain") }
+        // With auto-upload off, saved calls just wait for "Upload now"; only wake the app if something still needs transcribing.
+        let auto = (try? Data(contentsOf: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SkimaRecorder/config.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }.flatMap { $0["autoUpload"] as? Bool } ?? true
+        let tracks = ((try? FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent(".work").path)) ?? []).contains { $0.hasSuffix(".m4a") }
+        if files.contains(where: { $0.hasSuffix(".mp4") }) && (auto || tracks) { send("drain") }
     }
 
     @objc func show() { send("show") }
@@ -486,19 +504,42 @@ if let i = CommandLine.arguments.firstIndex(of: "--dump-icon"), i + 1 < CommandL
 }
 
 var agent: Agent!
+
+/// The user's record shortcut, from the shared settings file (default ⌃⌥R).
+enum Hotkey {
+    static func load() -> (key: UInt32, mods: UInt32, label: String) {
+        let f = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SkimaRecorder/config.json")
+        let j = (try? Data(contentsOf: f)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        return (UInt32((j["hotkeyKey"] as? Int) ?? 15), UInt32((j["hotkeyMods"] as? Int) ?? (controlKey | optionKey)), (j["hotkeyLabel"] as? String) ?? "⌃⌥R")
+    }
+}
+
+var hotKeyRef: EventHotKeyRef?
+var hotKeyHandlerInstalled = false
+/// (Re)registers the shortcut. Carbon hotkeys need no extra permission. If the chosen combo is taken by something else, fall back to ⌃⌥R.
 func registerHotKey() {
-    var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-    InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-        DispatchQueue.main.async { agent.toggle() }
-        return noErr
-    }, 1, &spec, nil, nil)
-    var ref: EventHotKeyRef?
-    RegisterEventHotKey(UInt32(kVK_ANSI_R), UInt32(controlKey | optionKey),
-                        EventHotKeyID(signature: OSType(0x534B4D41), id: 1), GetApplicationEventTarget(), 0, &ref)
+    if !hotKeyHandlerInstalled {
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            DispatchQueue.main.async { agent.toggle() }
+            return noErr
+        }, 1, &spec, nil, nil)
+        hotKeyHandlerInstalled = true
+    }
+    if let r = hotKeyRef { UnregisterEventHotKey(r); hotKeyRef = nil }
+    let hk = Hotkey.load()
+    let id = EventHotKeyID(signature: OSType(0x534B4D41), id: 1)
+    if RegisterEventHotKey(hk.key, hk.mods, id, GetApplicationEventTarget(), 0, &hotKeyRef) != noErr {
+        NSLog("Pip: shortcut \(hk.label) is taken, using ⌃⌥R")
+        RegisterEventHotKey(UInt32(kVK_ANSI_R), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &hotKeyRef)
+    }
 }
 
 let app = NSApplication.shared
 agent = Agent()
 app.delegate = agent
 app.setActivationPolicy(.regular)   // a normal app: Dock icon always visible
+// An idle, window-less app can be quietly ended by macOS ("automatic termination"). Pip must stay up to show its icon.
+ProcessInfo.processInfo.disableAutomaticTermination("Pip lives in the menu bar")
+ProcessInfo.processInfo.disableSuddenTermination()
 app.run()

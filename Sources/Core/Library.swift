@@ -135,11 +135,11 @@ struct RecordPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 if rec {
                     Text(clock(s.elapsed)).font(.system(size: 28, weight: .semibold, design: .rounded)).tracking(-1).monospacedDigit().foregroundColor(Theme.rec)
-                    HStack(spacing: 5) { Text("Press"); KeyCap(text: "⌃⌥R"); Text("to stop") }.font(.system(size: 12)).foregroundColor(Theme.soft).padding(.top, 2)
+                    HStack(spacing: 5) { Text("Press"); KeyCap(text: s.config.hotkeyLabel); Text("to stop") }.font(.system(size: 12)).foregroundColor(Theme.soft).padding(.top, 2)
                 } else {
                     Text(busy ? "Saving…" : "Record a call").font(.system(size: 14, weight: .semibold)).tracking(-0.2)
                     Text("Screen, call audio and mic").font(.system(size: 12)).foregroundColor(Theme.soft)
-                    HStack(spacing: 6) { KeyCap(text: "⌃⌥R"); Text("from anywhere").font(.system(size: 12)).foregroundColor(Theme.soft) }.padding(.top, 6)
+                    HStack(spacing: 6) { KeyCap(text: s.config.hotkeyLabel); Text("from anywhere").font(.system(size: 12)).foregroundColor(Theme.soft) }.padding(.top, 6)
                 }
             }
             Spacer(minLength: 0)
@@ -203,7 +203,7 @@ struct CallRow: View {
             HStack(spacing: 11) {
                 Tile(symbol: tile.symbol, tint: tile.fg, bg: tile.bg)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(s.timeTitle(rec)).font(.system(size: 13, weight: .semibold))
+                    Text(rec.title ?? s.timeTitle(rec)).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Text(subtitle).font(.system(size: 12)).foregroundColor(warn ? Theme.amber : Theme.soft).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -230,6 +230,7 @@ struct CallRow: View {
         if rec.transcript == .failed { return "Transcript failed. Click to retry." }
         if rec.state == .failed { return "Upload failed. Pip will retry." }
         var parts: [String] = []
+        if rec.title != nil { parts.append(s.timeTitle(rec)) }
         if let d = s.humanDuration(rec.duration) { parts.append(d) }
         if let n = rec.speakers { parts.append(n == 1 ? "1 speaker" : "\(n) speakers") }
         if s.progress[rec.id] != nil { parts.append("uploading") }
@@ -288,6 +289,7 @@ struct PermissionBanner: View {
 }
 
 struct EmptyPane: View {
+    @ObservedObject var s = AppState.shared
     var body: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .topTrailing) {
@@ -299,7 +301,7 @@ struct EmptyPane: View {
             }.frame(width: 220, height: 180)
             Text(Copy.empty.0).font(.system(size: 28, weight: .semibold)).tracking(-0.8).padding(.top, 22)
             Text(Copy.empty.1).font(.system(size: 15)).foregroundColor(Theme.soft).padding(.top, 10)
-            HStack(spacing: 8) { Text("Or press").font(.system(size: 12)).foregroundColor(Theme.soft); KeyCap(text: "⌃⌥R") }.padding(.top, 18)
+            HStack(spacing: 8) { Text("Or press").font(.system(size: 12)).foregroundColor(Theme.soft); KeyCap(text: s.config.hotkeyLabel) }.padding(.top, 18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RadialGradient(colors: [Theme.tint2.opacity(0.75), .clear], center: .init(x: 0.5, y: 0.42), startRadius: 0, endRadius: 300))
@@ -311,6 +313,8 @@ struct EmptyPane: View {
 struct CallDetail: View {
     let rec: Recording
     @ObservedObject var s = AppState.shared
+    @State private var editing = false
+    @State private var draft = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -328,17 +332,25 @@ struct CallDetail: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(s.dayTitle(rec)).font(.system(size: 26, weight: .semibold)).tracking(-0.6)
+                if editing {
+                    TextField("Meeting name", text: $draft, onCommit: { s.setTitle(rec, draft); editing = false })
+                        .textFieldStyle(.plain).font(.system(size: 26, weight: .semibold)).tracking(-0.6)
+                        .onExitCommand { editing = false }
+                } else {
+                    Text(rec.title ?? s.dayTitle(rec)).font(.system(size: 26, weight: .semibold)).tracking(-0.6).lineLimit(2)
+                        .onTapGesture(count: 2) { draft = rec.title ?? ""; editing = true }
+                }
                 Text(meta).font(.system(size: 13)).foregroundColor(Theme.soft).padding(.top, 6)
                 HStack(spacing: 8) { chips }.padding(.top, 12)
             }
             Spacer(minLength: 8)
-            HStack(spacing: 4) { actions }.padding(.top, 2)
+            HStack(spacing: 4) { actions }.fixedSize(horizontal: true, vertical: false).padding(.top, 2)
         }
     }
 
     private var meta: String {
         var p: [String] = []
+        if rec.title != nil { p.append(s.dayTitle(rec)) }
         if let d = s.humanDuration(rec.duration) { p.append(d) }
         if let n = rec.speakers { p.append(n == 1 ? "1 speaker" : "\(n) speakers") }
         if rec.bytes > 0 { p.append(ByteCountFormatter.string(fromByteCount: rec.bytes, countStyle: .file)) }
@@ -359,6 +371,10 @@ struct CallDetail: View {
     }
 
     @ViewBuilder private var actions: some View {
+        if !s.config.autoUpload && rec.state != .uploaded && s.uploadReady && s.progress[rec.id] == nil && s.transcribing != rec.id && rec.transcript != .pending {
+            Button("Upload now") { s.uploadNow(rec) }.buttonStyle(SolidButton(large: true)).help("Send this call to your bucket")
+        }
+        Button { draft = rec.title ?? ""; editing = true } label: { Image(systemName: "pencil") }.buttonStyle(IconButton()).help("Name this call").accessibilityLabel("Name this call")
         if rec.state == .uploaded && rec.key != nil {
             Button { s.copyReplayLink(rec) } label: { HStack(spacing: 7) { Image(systemName: "link").font(.system(size: 13, weight: .semibold)); Text("Copy replay link") } }
                 .buttonStyle(SolidButton(large: true)).help("A private link that works for 7 days")
@@ -507,6 +523,9 @@ struct RecordingPane: View {
                 .foregroundColor(Theme.rec).padding(.top, 22).minimumScaleFactor(0.5).lineLimit(1)
             Text(rec ? Copy.listening : (s.phase == .starting ? Copy.starting : Copy.saving))
                 .font(.system(size: 15)).foregroundColor(Theme.soft).padding(.top, 14)
+            if rec {
+                TextField("Meeting name (optional)", text: $s.currentTitle).fieldBox().frame(maxWidth: 360).padding(.top, 16)
+            }
 
             VStack(spacing: 0) {
                 SourceRow(symbol: "display", title: "Screen", detail: "Your main display")
@@ -517,7 +536,7 @@ struct RecordingPane: View {
             HStack(spacing: 12) {
                 Button { Task { await s.toggle() } } label: { HStack(spacing: 8) { Image(systemName: "stop.fill").font(.system(size: 11)); Text("Stop recording") } }
                     .buttonStyle(DangerButton()).disabled(!rec)
-                Text("or press").font(.system(size: 12)).foregroundColor(Theme.soft); KeyCap(text: "⌃⌥R")
+                Text("or press").font(.system(size: 12)).foregroundColor(Theme.soft); KeyCap(text: s.config.hotkeyLabel)
             }.padding(.top, 22)
 
             Spacer(minLength: 12)

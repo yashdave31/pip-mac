@@ -199,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     st.config.bucket = "halden-calls"; st.config.accessKey = "GOOG1E"; st.hasSecret = true
     let now = Date()
     st.recordings = [
-        Recording(file: "2026-11-18_14-03-48.mp4", date: now, duration: 1334, bytes: 212_000_000, state: .uploaded, uri: "gs://halden-calls/recordings/yash/a.mp4", transcript: .done, key: "recordings/yash/2026-11-18/2026-11-18_14-03-48.mp4", speakers: 3),
+        Recording(file: "2026-11-18_14-03-48.mp4", date: now, duration: 1334, bytes: 212_000_000, state: .uploaded, uri: "gs://halden-calls/recordings/yash/a.mp4", transcript: .done, key: "recordings/yash/2026-11-18/2026-11-18_14-03-48.mp4", speakers: 3, title: "Acme renewal call"),
         Recording(file: "2026-11-18_11-30-00.mp4", date: now.addingTimeInterval(-9000), duration: 2460, bytes: 301_000_000, state: .pending, transcript: .pending),
         Recording(file: "2026-11-17_16-45-00.mp4", date: now.addingTimeInterval(-86400), duration: 1080, bytes: 98_000_000, state: .uploaded, transcript: .done, key: "k", speakers: 2),
         Recording(file: "2026-11-17_10-00-00.mp4", date: now.addingTimeInterval(-92000), duration: 900, bytes: 60_000_000, state: .uploaded, transcript: .failed, key: "k2")]
@@ -217,13 +217,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     st.query = "pilot"
     png(MainView(), 960, 640, "search")
     st.query = ""
-    st.phase = .recording; st.elapsed = 754; st.startedAt = now.addingTimeInterval(-754)
+    st.phase = .recording; st.elapsed = 754; st.startedAt = now.addingTimeInterval(-754); st.currentTitle = "Globex demo"
     png(MainView(), 960, 640, "recording")
-    st.phase = .idle
+    st.phase = .idle; st.currentTitle = ""
+    st.config.autoUpload = false; st.recordings[1].transcript = .done; st.selectedID = st.recordings[1].id
+    png(MainView(), 960, 640, "manual")
+    st.config.autoUpload = true; st.selectedID = st.recordings[0].id
     st.screenOK = false; st.setupSkipped = false
     png(MainView(), 960, 640, "setup")
     st.screenOK = true; st.setupSkipped = true
     png(SettingsView(close: {}), 560, 700, "settings")
+    png(AdvancedSection(model: .constant("parakeet-v3"), transcribe: true).padding(30).frame(width: 560).background(Theme.linen), 560, 780, "advanced")
     png(SpeakersSheet(rec: st.recordings[0]), 520, 560, "speakers")
     try? FileManager.default.removeItem(at: st.transcriptURL(st.recordings[0]))
 }

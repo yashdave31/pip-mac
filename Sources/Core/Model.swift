@@ -19,6 +19,7 @@ struct Recording: Codable, Identifiable, Equatable {
     var tError: String?
     var key: String?          // video object key once uploaded
     var speakers: Int?        // people detected in the transcript (including you)
+    var title: String?        // optional meeting name
 }
 
 struct DayGroup: Identifiable { let id: String; let title: String; let items: [Recording] }
@@ -68,6 +69,8 @@ final class AppState: ObservableObject {
     @Published var micOK = false
     @Published var transcribing: UUID?      // recording being transcribed right now
     @Published var toast: String?
+    @Published var currentTitle = ""        // optional name for the call being recorded
+    var uploadRequested = Set<UUID>()      // calls the user chose to upload by hand (when auto-upload is off)
     @Published var modelDownload: String?   // speech model being downloaded right now
     @Published var modelProgress = 0.0
     @Published var modelError: String?
@@ -76,7 +79,7 @@ final class AppState: ObservableObject {
     @Published var selectedID: UUID?
     @Published var query = ""
     @Published var setupSkipped = UserDefaults.standard.bool(forKey: "setupSkipped")
-    private var transcriptCache: [String: TFile] = [:]
+    var transcriptCache: [String: TFile] = [:]
     private var searchText: [String: String] = [:]
 
     // created on first recording, so audio/video frameworks stay unloaded while idle
@@ -147,7 +150,7 @@ final class AppState: ObservableObject {
         saveHistory()
     }
 
-    private func saveHistory() {
+    func saveHistory() {
         recordings = Array(recordings.prefix(200))
         try? JSONEncoder().encode(recordings).write(to: historyFile)
     }
@@ -181,13 +184,18 @@ final class AppState: ObservableObject {
 
     func start() async {
         guard phase == .idle else { return }
+        currentTitle = ""
         if config.askConsent {
             NSApp.activate(ignoringOtherApps: true)
             let a = NSAlert()
             a.messageText = "Start recording?"
             a.informativeText = "Make sure everyone on the call knows they are being recorded."
+            let name = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+            name.placeholderString = "Meeting name (optional)"
+            a.accessoryView = name; a.window.initialFirstResponder = name
             a.addButton(withTitle: "Start recording"); a.addButton(withTitle: "Cancel")
             guard a.runModal() == .alertFirstButtonReturn else { return }
+            currentTitle = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         Copy.reroll()
         phase = .starting
@@ -229,7 +237,9 @@ final class AppState: ObservableObject {
         NSApp.dockTile.badgeLabel = nil
         let bytes = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
         recordings.insert(Recording(file: url.lastPathComponent, date: began, duration: Date().timeIntervalSince(began), bytes: bytes,
-                                    transcript: config.transcribe ? .pending : nil), at: 0)
+                                    transcript: config.transcribe ? .pending : nil,
+                                    title: currentTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : currentTitle.trimmingCharacters(in: .whitespacesAndNewlines)), at: 0)
+        currentTitle = ""
         selectedID = recordings.first?.id
         saveHistory()
         phase = .idle
@@ -242,8 +252,19 @@ final class AppState: ObservableObject {
 
     // MARK: pipeline: transcribe on this Mac, then upload video + transcript (sequential, idempotent)
 
+    /// Upload when auto-upload is on, or when the user pressed "Upload now" for this call.
+    private func uploadWanted(_ r: Recording) -> Bool { config.autoUpload || uploadRequested.contains(r.id) }
+
     private func needsWork(_ r: Recording) -> Bool {
-        r.state != .uploaded || r.transcript == .pending || (r.transcript == .done && r.tUploaded != true && uploadReady)
+        r.transcript == .pending || (uploadWanted(r) && (r.state != .uploaded || (r.transcript == .done && r.tUploaded != true && uploadReady)))
+    }
+
+    func uploadNow(_ rec: Recording) { uploadRequested.insert(rec.id); drain() }
+
+    func setTitle(_ rec: Recording, _ t: String) {
+        let clean = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        update(rec.id) { $0.title = clean.isEmpty ? nil : clean }
+        saveHistory()
     }
 
     func drain() {
@@ -256,7 +277,7 @@ final class AppState: ObservableObject {
                 tried.insert(rec.id)
                 if dir.appendingPathComponent(rec.file) == current { continue }   // still recording
                 await transcribeIfNeeded(rec.id)
-                await uploadIfPossible(rec.id)
+                if uploadWanted(rec) { await uploadIfPossible(rec.id) }
                 saveHistory()
             }
         }
@@ -358,6 +379,7 @@ final class AppState: ObservableObject {
     func matches(_ rec: Recording) -> Bool {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         if q.isEmpty { return true }
+        if rec.title?.lowercased().contains(q) == true { return true }
         _ = loadTranscript(rec)
         return searchText[stem(rec)]?.contains(q) ?? false
     }
@@ -425,7 +447,7 @@ final class AppState: ObservableObject {
         if let tf { others = Transcript.speakers(tf).filter { $0 != "You" }.map { Transcript.label($0, tf) } }
         let withText = others.isEmpty ? "" : " with " + (others.count > 1 ? others.dropLast().joined(separator: ", ") + " and " + others.last! : others[0])
         let sub = (humanDuration(rec.duration) ?? "A call") + withText
-        let html = Transcript.html(title: dayTitle(rec), subtitle: sub, transcript: tf, videoURL: up.presignedURL(key: key), expires: "This link expires in 7 days")
+        let html = Transcript.html(title: rec.title ?? dayTitle(rec), subtitle: (rec.title != nil ? dayTitle(rec) + ", " : "") + sub, transcript: tf, videoURL: up.presignedURL(key: key), expires: "This link expires in 7 days")
         let pageKey = String(key.dropLast(4)) + ".replay.html"
         Task { @MainActor in
             do {
@@ -458,6 +480,7 @@ final class AppState: ObservableObject {
         c.save()
         if !secret.isEmpty { Keychain.setSecret(secret) }
         config = c; hasSecret = Keychain.secret() != nil
+        DistributedNotificationCenter.default().postNotificationName(Notification.Name("ai.skima.replay.config"), object: nil, userInfo: nil, deliverImmediately: true)   // the menu bar part re-reads the shortcut
         drain()
     }
 

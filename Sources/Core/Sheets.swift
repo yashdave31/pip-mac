@@ -29,22 +29,54 @@ struct SettingsView: View {
     @State private var transcribe = true
     @State private var offerCalls = true
     @State private var model = "parakeet-v3"
+    @State private var autoUpload = true
+    @State private var hkKey = 15
+    @State private var hkMods = 6144
+    @State private var hkLabel = "⌃⌥R"
     @State private var testing = false
     @State private var result: (ok: Bool, text: String)?
+
+    private func heading(_ t: String, _ sub: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(t).font(.system(size: 15, weight: .semibold))
+            if let sub { Text(sub).font(.system(size: 12)).foregroundColor(Theme.soft) }
+        }.padding(.bottom, 6)
+    }
+
+    /// Save stays available without a bucket (preferences only). With a bucket, key and secret must all be there.
+    private var canSave: Bool {
+        let noUpload = bucket.isEmpty && access.isEmpty && secret.isEmpty
+        return noUpload || (!bucket.isEmpty && !access.isEmpty && (!secret.isEmpty || s.hasSecret))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
-                Tile(symbol: "icloud.and.arrow.up", tint: Theme.green, bg: Theme.tint, size: 42)
+                Tile(symbol: "slider.horizontal.3", tint: Theme.green, bg: Theme.tint, size: 42)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Where calls go").font(.system(size: 21, weight: .semibold)).tracking(-0.5)
-                    Text("Recordings and transcripts land in your own bucket.").font(.system(size: 12)).foregroundColor(Theme.soft)
+                    Text("Settings").font(.system(size: 21, weight: .semibold)).tracking(-0.5)
+                    Text("How Pip behaves, and where your calls go.").font(.system(size: 12)).foregroundColor(Theme.soft)
                 }
                 Spacer()
             }.padding(.horizontal, 30).padding(.top, 26)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    // ---------- Preferences
+                    heading("Preferences")
+                    ToggleRow(title: "Ask before each recording", detail: "A nudge to tell everyone they're being recorded.", isOn: $ask)
+                    ToggleRow(title: "Transcribe calls on this Mac", detail: "Speech turns into text right here on your Mac.", isOn: $transcribe)
+                    ToggleRow(title: "Offer to record when a call starts", detail: "A small prompt appears when Zoom, Teams, Meet or Slack grabs your mic.", isOn: $offerCalls)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Recording shortcut").font(.system(size: 13, weight: .semibold))
+                        Text("Press it from anywhere to start or stop. Click the box, then press the keys you want.").font(.system(size: 11.5)).foregroundColor(Theme.soft)
+                        HotkeyRecorder(key: $hkKey, mods: $hkMods, label: $hkLabel).padding(.top, 4)
+                    }.padding(.vertical, 13)
+
+                    Rectangle().fill(Theme.line2).frame(height: 1).padding(.vertical, 14)
+
+                    // ---------- Upload settings
+                    heading("Upload settings", "Recordings and transcripts land in your own bucket.")
                     Labeled(label: "Provider") {
                         Segmented(options: [(Provider.gcs, "Google Cloud Storage"), (Provider.s3, "Amazon S3"), (Provider.other, "Other")], selection: $provider)
                             .onChange(of: provider) { p in
@@ -73,11 +105,7 @@ struct SettingsView: View {
                          : "Use an access key that can only write (PutObject) to this folder. The secret stays in your Keychain.")
                         .font(.system(size: 11.5)).foregroundColor(Theme.soft).fixedSize(horizontal: false, vertical: true).padding(.top, 10)
 
-                    Rectangle().fill(Theme.line2).frame(height: 1).padding(.top, 20)
-                    ToggleRow(title: "Ask before each recording", detail: "A nudge to tell everyone they're being recorded.", isOn: $ask)
-                    ToggleRow(title: "Transcribe calls on this Mac", detail: "Speech turns into text right here on your Mac. Pick the model below.", isOn: $transcribe)
-                    if transcribe { ModelSection(model: $model) }
-                    ToggleRow(title: "Offer to record when a call starts", detail: "A small prompt appears when Zoom, Teams, Meet or Slack grabs your mic.", isOn: $offerCalls)
+                    ToggleRow(title: "Upload automatically", detail: "Right after a call is written down, it goes straight to your bucket. Turn off to send calls by hand with \"Upload now\".", isOn: $autoUpload).padding(.top, 8)
 
                     if let r = result {
                         HStack(spacing: 9) {
@@ -88,16 +116,21 @@ struct SettingsView: View {
                         .padding(.horizontal, 14).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(r.ok ? Theme.tint : Theme.amberTint)).padding(.top, 8)
                     }
-                }.padding(.horizontal, 30).padding(.top, 22).padding(.bottom, 12)
+
+                    Rectangle().fill(Theme.line2).frame(height: 1).padding(.vertical, 14)
+
+                    // ---------- Advanced (collapsed)
+                    AdvancedSection(model: $model, transcribe: transcribe)
+                }.padding(.horizontal, 30).padding(.top, 22).padding(.bottom, 18)
             }
 
             Rectangle().fill(Theme.line).frame(height: 1)
             HStack(spacing: 10) {
-                Button(testing ? "Testing…" : "Test connection") { runTest() }.buttonStyle(SoftButton()).disabled(testing)
+                Button(testing ? "Testing…" : "Test connection") { runTest() }.buttonStyle(SoftButton()).disabled(testing || bucket.isEmpty || access.isEmpty)
                 Spacer()
                 Button("Cancel", action: close).buttonStyle(GhostButton()).keyboardShortcut(.cancelAction)
                 Button("Save") { s.save(config: draft(), secret: secret); close() }.buttonStyle(SolidButton())
-                    .keyboardShortcut(.defaultAction).disabled(bucket.isEmpty || access.isEmpty || (secret.isEmpty && !s.hasSecret))
+                    .keyboardShortcut(.defaultAction).disabled(!canSave)
             }.padding(.horizontal, 30).padding(.vertical, 16)
         }
         .frame(width: 560, height: 700)
@@ -108,7 +141,8 @@ struct SettingsView: View {
     private func load() {
         let c = s.config
         endpoint = c.endpoint; region = c.region; bucket = c.bucket; prefix = c.prefix; access = c.accessKey
-        ask = c.askConsent; transcribe = c.transcribe; offerCalls = c.offerCalls; model = c.model
+        ask = c.askConsent; transcribe = c.transcribe; offerCalls = c.offerCalls; model = c.model; autoUpload = c.autoUpload
+        hkKey = c.hotkeyKey; hkMods = c.hotkeyMods; hkLabel = c.hotkeyLabel
         provider = c.endpoint.contains("googleapis") ? .gcs : (c.endpoint == "s3.amazonaws.com" ? .s3 : .other)
     }
 
@@ -119,7 +153,8 @@ struct SettingsView: View {
         c.bucket = bucket.trimmingCharacters(in: .whitespaces)
         c.prefix = prefix.trimmingCharacters(in: .whitespaces)
         c.accessKey = access.trimmingCharacters(in: .whitespaces)
-        c.askConsent = ask; c.transcribe = transcribe; c.offerCalls = offerCalls; c.model = model
+        c.askConsent = ask; c.transcribe = transcribe; c.offerCalls = offerCalls; c.model = model; c.autoUpload = autoUpload
+        c.hotkeyKey = hkKey; c.hotkeyMods = hkMods; c.hotkeyLabel = hkLabel
         return c
     }
 
