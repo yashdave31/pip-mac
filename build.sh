@@ -14,7 +14,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$CORE/Contents/MacOS" 
 if [ ! -f Resources/AppIcon.icns ]; then
   swift tools/make_icon.swift /tmp/replay.iconset && iconutil -c icns /tmp/replay.iconset -o Resources/AppIcon.icns
 fi
-cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+# Main icon without the 1024 px slice (only used for huge previews): ~190 KB less to download. The Dock uses the 512 px one.
+TMPA=$(mktemp -d); iconutil -c iconset Resources/AppIcon.icns -o "$TMPA/full.iconset"; rm -f "$TMPA/full.iconset/icon_512x512@2x.png"
+iconutil -c icns "$TMPA/full.iconset" -o "$APP/Contents/Resources/AppIcon.icns"; rm -rf "$TMPA"
 # The helper never shows in the Dock, so it gets a small icon (saves ~370 KB of download).
 TMPI=$(mktemp -d); iconutil -c iconset Resources/AppIcon.icns -o "$TMPI/full.iconset"; mkdir "$TMPI/small.iconset"
 for n in icon_16x16 icon_16x16@2x icon_32x32 icon_32x32@2x icon_128x128 icon_128x128@2x; do cp "$TMPI/full.iconset/$n.png" "$TMPI/small.iconset/"; done
