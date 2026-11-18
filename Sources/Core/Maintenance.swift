@@ -111,9 +111,9 @@ struct AdvancedSection: View {
                     Rectangle().fill(Theme.line2).frame(height: 1)
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Video quality").font(.system(size: 13, weight: .semibold))
-                        Segmented(options: [("sharp", "Sharp"), ("light", "Light")], selection: $video).frame(maxWidth: 220)
+                        Segmented(options: [("sharp", "Best"), ("light", "Light")], selection: $video).frame(maxWidth: 220)
                         Text(video == "light" ? "1280 pixels wide. Smallest files, easiest on older Macs."
-                                              : "Up to 1920 pixels wide, so text stays readable. Files can be a few times larger on busy screens.")
+                                              : "Your screen's full resolution (up to 4K), so text stays crisp. Files can be several times larger on busy screens.")
                             .font(.system(size: 11.5)).foregroundColor(Theme.soft).fixedSize(horizontal: false, vertical: true)
                     }.padding(.vertical, 13)
                     Rectangle().fill(Theme.line2).frame(height: 1)

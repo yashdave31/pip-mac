@@ -37,9 +37,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// `tracks`: where to also write the mic-only and call-audio-only tracks (for transcription), or nil.
     /// Encoder settings (hardware H.264). Test knobs: PIP_VBR bits/s (0 = none), PIP_VQ quality 0...1.
-    static func videoProps(_ env: [String: String], sharp: Bool) -> [String: Any] {
+    static func videoProps(_ env: [String: String], sharp: Bool, pixels: Int) -> [String: Any] {
         var p: [String: Any] = [AVVideoMaxKeyFrameIntervalKey: 100, AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel]
-        let br = Int(env["PIP_VBR"] ?? "") ?? (sharp ? 4_000_000 : 1_500_000)
+        // about 0.17 bits per pixel per frame at 10 fps, between 4 and 10 Mbit/s; static screens use far less
+        let br = Int(env["PIP_VBR"] ?? "") ?? (sharp ? min(10_000_000, max(4_000_000, Int(Double(pixels) * 10 * 0.17))) : 1_500_000)
         if br > 0 { p[AVVideoAverageBitRateKey] = br }
         if let q = Double(env["PIP_VQ"] ?? "") { p[AVVideoQualityKey] = q }
         return p
@@ -54,10 +55,10 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
             throw RecError(description: "No display found")
         }
         let env = ProcessInfo.processInfo.environment   // PIP_VW / PIP_VBR / PIP_VQ: test knobs for tuning video quality
-        // "Sharp": up to 1920 wide (never more than the screen really has). Measured on an M-series Mac: same RAM and CPU as 1280.
-        // "Light": the original 1280, for older machines.
+        // "Best" (sharp): the screen's real resolution, capped at 4K (H.264 hardware limit). Measured on an M-series Mac: 1280, 1920 and
+        // native 2940 wide all cost the same RAM and CPU. "Light": 1280 wide, for older machines nobody has tested yet.
         let native = Int(Double(display.width) * Double(NSScreen.main?.backingScaleFactor ?? 2))
-        let target = sharp ? min(1920, native) : 1280
+        let target = sharp ? min(3840, native) : 1280
         let w = (Int(env["PIP_VW"] ?? "") ?? target) / 2 * 2, h = max(2, Int((Double(w) * Double(display.height) / Double(display.width)) / 2) * 2)
 
         let cfg = SCStreamConfiguration()
@@ -76,7 +77,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate {
         writer.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 1)   // crash-safe file
         let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h,
-            AVVideoCompressionPropertiesKey: Self.videoProps(env, sharp: sharp)])
+            AVVideoCompressionPropertiesKey: Self.videoProps(env, sharp: sharp, pixels: w * h)])
         let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVNumberOfChannelsKey: 1,
             AVSampleRateKey: 24_000, AVEncoderBitRateKey: 64_000])
