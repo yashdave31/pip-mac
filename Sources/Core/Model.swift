@@ -110,12 +110,12 @@ final class AppState: ObservableObject {
 
     var statusLine: String {
         switch phase {
-        case .starting: return "Starting…"
-        case .recording: return "Pip's listening. Go have a good call."
-        case .saving: return "Saving…"
+        case .starting: return Copy.starting
+        case .recording: return Copy.listening
+        case .saving: return Copy.saving
         case .idle:
-            if transcribing != nil { return "Writing it all down…" }
-            if isUploading { return "Uploading to your bucket…" }
+            if transcribing != nil { return Copy.writing + "…" }
+            if isUploading { return Copy.uploading + "…" }
             let waiting = recordings.filter { $0.state != .uploaded }.count
             if waiting > 0 { return uploadReady ? "\(waiting) call(s) waiting to upload" : "\(waiting) call(s) saved on this Mac" }
             return "Ready"
@@ -185,6 +185,7 @@ final class AppState: ObservableObject {
             a.addButton(withTitle: "Start recording"); a.addButton(withTitle: "Cancel")
             guard a.runModal() == .alertFirstButtonReturn else { return }
         }
+        Copy.reroll()
         phase = .starting
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd_HH-mm-ss"
         let url = dir.appendingPathComponent(f.string(from: Date()) + ".mp4")
@@ -426,7 +427,7 @@ final class AppState: ObservableObject {
             do {
                 try await up.put(key: pageKey, data: Data(html.utf8), contentType: "text/html; charset=utf-8")
                 copy(up.presignedURL(key: pageKey))
-                showToast("Copied. This link expires in 7 days.")
+                showToast(Copy.linkCopied)
                 logLine("replay link created \(pageKey)")
             } catch {
                 showToast("Could not create the link. See the log.")

@@ -407,10 +407,12 @@ extension Agent {
         box.layer?.borderColor = NSColor(srgbRed: 0.902, green: 0.867, blue: 0.788, alpha: 1).cgColor
 
         let ink = NSColor(srgbRed: 0.118, green: 0.165, blue: 0.133, alpha: 1)
-        let title = NSTextField(labelWithString: app == "a call" ? "Something just grabbed your mic" : "\(app) just grabbed your mic")
+        let titles = app == "a call" ? ["Something just grabbed your mic", "Something is using your mic", "Sounds like a call is starting"]
+                                     : ["\(app) just grabbed your mic", "\(app) is using your mic", "Sounds like a call on \(app)"]
+        let title = NSTextField(labelWithString: titles.randomElement()!)
         title.font = .systemFont(ofSize: 13, weight: .semibold); title.textColor = ink
         title.frame = NSRect(x: 18, y: 50, width: w - 36, height: 18)
-        let sub = NSTextField(labelWithString: "Want Pip to listen in?")
+        let sub = NSTextField(labelWithString: ["Want Pip to listen in?", "Should Pip take notes?", "Want this one on record?", "Shall Pip listen in?"].randomElement()!)
         sub.font = .systemFont(ofSize: 12); sub.textColor = NSColor(srgbRed: 0.361, green: 0.392, blue: 0.345, alpha: 1)
         sub.frame = NSRect(x: 18, y: 32, width: 170, height: 16)
 

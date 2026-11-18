@@ -82,7 +82,7 @@ struct Sidebar: View {
                         ForEach(g.items) { r in CallRow(rec: r) }
                     }
                     if groups.isEmpty && s.phase != .recording {
-                        Text(s.recordings.isEmpty ? "Your calls will show up here." : "Nobody said that. Try another word.")
+                        Text(s.recordings.isEmpty ? Copy.noCalls : Copy.noMatch)
                             .font(.system(size: 12)).foregroundColor(Theme.soft).multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity).padding(.top, 36).padding(.horizontal, 24)
                     }
@@ -297,8 +297,8 @@ struct EmptyPane: View {
                     .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1)).shadow(color: Color.black.opacity(0.08), radius: 6, y: 3)
                     .offset(x: 34, y: 0)
             }.frame(width: 220, height: 180)
-            Text("Nothing to repeat yet.").font(.system(size: 28, weight: .semibold)).tracking(-0.8).padding(.top, 22)
-            Text("Hit the green button when someone starts talking.").font(.system(size: 15)).foregroundColor(Theme.soft).padding(.top, 10)
+            Text(Copy.empty.0).font(.system(size: 28, weight: .semibold)).tracking(-0.8).padding(.top, 22)
+            Text(Copy.empty.1).font(.system(size: 15)).foregroundColor(Theme.soft).padding(.top, 10)
             HStack(spacing: 8) { Text("Or press").font(.system(size: 12)).foregroundColor(Theme.soft); KeyCap(text: "⌃⌥R") }.padding(.top, 18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -386,7 +386,7 @@ struct TranscriptState: View {
         VStack(alignment: .leading, spacing: 10) {
             switch rec.transcript {
             case .pending:
-                Text(s.transcribing == rec.id ? "Writing it all down. About a minute." : "Waiting for its turn to be written down.").font(.system(size: 15)).foregroundColor(Theme.soft)
+                Text(s.transcribing == rec.id ? Copy.writing + ". About a minute." : "Waiting for its turn to be written down.").font(.system(size: 15)).foregroundColor(Theme.soft)
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach([0.92, 0.7, 0.84, 0.5], id: \.self) { w in
                         RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.black.opacity(0.06)).frame(height: 12).frame(maxWidth: 520 * w, alignment: .leading)
@@ -505,7 +505,7 @@ struct RecordingPane: View {
             }
             Text(clock(s.elapsed)).font(.system(size: 104, weight: .semibold, design: .rounded)).tracking(-4).monospacedDigit()
                 .foregroundColor(Theme.rec).padding(.top, 22).minimumScaleFactor(0.5).lineLimit(1)
-            Text(rec ? "Pip's listening. Go have a good call." : (s.phase == .starting ? "Getting everything ready." : "Saving your call."))
+            Text(rec ? Copy.listening : (s.phase == .starting ? Copy.starting : Copy.saving))
                 .font(.system(size: 15)).foregroundColor(Theme.soft).padding(.top, 14)
 
             VStack(spacing: 0) {
