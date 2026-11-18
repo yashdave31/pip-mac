@@ -1,0 +1,202 @@
+import SwiftUI
+
+extension View {
+    /// Text input look: warm white field, 10pt corners, hairline border.
+    func fieldBox() -> some View {
+        self.textFieldStyle(.plain).font(.system(size: 13))
+            .padding(.horizontal, 11).frame(height: 34)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
+    }
+}
+
+// MARK: settings
+
+struct SettingsView: View {
+    let close: () -> Void
+    @ObservedObject var s = AppState.shared
+
+    enum Provider: String { case gcs, s3, other }
+
+    @State private var provider = Provider.gcs
+    @State private var endpoint = ""
+    @State private var region = ""
+    @State private var bucket = ""
+    @State private var prefix = ""
+    @State private var access = ""
+    @State private var secret = ""
+    @State private var ask = true
+    @State private var transcribe = true
+    @State private var offerCalls = true
+    @State private var testing = false
+    @State private var result: (ok: Bool, text: String)?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                Tile(symbol: "icloud.and.arrow.up", tint: Theme.green, bg: Theme.tint, size: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Where calls go").font(.system(size: 21, weight: .semibold)).tracking(-0.5)
+                    Text("Recordings and transcripts land in your own bucket.").font(.system(size: 12)).foregroundColor(Theme.soft)
+                }
+                Spacer()
+            }.padding(.horizontal, 30).padding(.top, 26)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Labeled(label: "Provider") {
+                        Segmented(options: [(Provider.gcs, "Google Cloud Storage"), (Provider.s3, "Amazon S3"), (Provider.other, "Other")], selection: $provider)
+                            .onChange(of: provider) { p in
+                                if p == .gcs { endpoint = "storage.googleapis.com"; region = "auto" }
+                                if p == .s3 { endpoint = "s3.amazonaws.com"; if region == "auto" || region.isEmpty { region = "us-east-1" } }
+                            }
+                    }
+                    if provider == .other {
+                        HStack(spacing: 18) {
+                            Labeled(label: "Endpoint") { TextField("", text: $endpoint).fieldBox() }
+                            Labeled(label: "Region") { TextField("", text: $region).fieldBox() }
+                        }.padding(.top, 16)
+                    } else if provider == .s3 {
+                        Labeled(label: "Region") { TextField("us-east-1", text: $region).fieldBox() }.padding(.top, 16)
+                    }
+                    HStack(alignment: .top, spacing: 18) {
+                        Labeled(label: "Bucket") { TextField("", text: $bucket).fieldBox() }
+                        Labeled(label: "Folder") { TextField("recordings/yash", text: $prefix).fieldBox() }
+                    }.padding(.top, 16)
+                    HStack(alignment: .top, spacing: 18) {
+                        Labeled(label: "Access key ID") { TextField("", text: $access).fieldBox() }
+                        Labeled(label: "Secret") { SecureField(s.hasSecret ? "Saved in your Keychain" : "", text: $secret).textFieldStyle(.plain).fieldBox() }
+                    }.padding(.top, 16)
+                    Text(provider == .gcs
+                         ? "Make an HMAC key in Cloud Storage (Settings, then Interoperability). Let it create objects and nothing else. The secret stays in your Keychain."
+                         : "Use an access key that can only write (PutObject) to this folder. The secret stays in your Keychain.")
+                        .font(.system(size: 11.5)).foregroundColor(Theme.soft).fixedSize(horizontal: false, vertical: true).padding(.top, 10)
+
+                    Rectangle().fill(Theme.line2).frame(height: 1).padding(.top, 20)
+                    ToggleRow(title: "Ask before each recording", detail: "A nudge to tell everyone they're being recorded.", isOn: $ask)
+                    ToggleRow(title: "Transcribe calls on this Mac", detail: "Speech turns into text right here on your Mac. The first one downloads a 470 MB model, once.", isOn: $transcribe)
+                    ToggleRow(title: "Offer to record when a call starts", detail: "A small prompt appears when Zoom, Teams, Meet or Slack grabs your mic.", isOn: $offerCalls)
+
+                    if let r = result {
+                        HStack(spacing: 9) {
+                            Image(systemName: r.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            Text(r.text).font(.system(size: 12.5, weight: .semibold)).lineLimit(3)
+                        }
+                        .foregroundColor(r.ok ? Theme.greenDeep : Theme.amber)
+                        .padding(.horizontal, 14).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(r.ok ? Theme.tint : Theme.amberTint)).padding(.top, 8)
+                    }
+                }.padding(.horizontal, 30).padding(.top, 22).padding(.bottom, 12)
+            }
+
+            Rectangle().fill(Theme.line).frame(height: 1)
+            HStack(spacing: 10) {
+                Button(testing ? "Testing…" : "Test connection") { runTest() }.buttonStyle(SoftButton()).disabled(testing)
+                Spacer()
+                Button("Cancel", action: close).buttonStyle(GhostButton()).keyboardShortcut(.cancelAction)
+                Button("Save") { s.save(config: draft(), secret: secret); close() }.buttonStyle(SolidButton())
+                    .keyboardShortcut(.defaultAction).disabled(bucket.isEmpty || access.isEmpty || (secret.isEmpty && !s.hasSecret))
+            }.padding(.horizontal, 30).padding(.vertical, 16)
+        }
+        .frame(width: 560, height: 700)
+        .background(Theme.linen).foregroundColor(Theme.ink).tint(Theme.green)
+        .onAppear(perform: load)
+    }
+
+    private func load() {
+        let c = s.config
+        endpoint = c.endpoint; region = c.region; bucket = c.bucket; prefix = c.prefix; access = c.accessKey
+        ask = c.askConsent; transcribe = c.transcribe; offerCalls = c.offerCalls
+        provider = c.endpoint.contains("googleapis") ? .gcs : (c.endpoint == "s3.amazonaws.com" ? .s3 : .other)
+    }
+
+    private func draft() -> Config {
+        var c = Config()
+        c.endpoint = endpoint.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "https://", with: "")
+        c.region = region.trimmingCharacters(in: .whitespaces)
+        c.bucket = bucket.trimmingCharacters(in: .whitespaces)
+        c.prefix = prefix.trimmingCharacters(in: .whitespaces)
+        c.accessKey = access.trimmingCharacters(in: .whitespaces)
+        c.askConsent = ask; c.transcribe = transcribe; c.offerCalls = offerCalls
+        return c
+    }
+
+    private func runTest() {
+        testing = true; result = nil
+        let c = draft(), sec = secret
+        Task {
+            let err = await s.test(c, secret: sec)
+            testing = false
+            result = err == nil ? (true, "It works. We left a tiny test file in \(c.bucket).")
+                                : (false, "Couldn't connect. \(String(err!.prefix(140))) Check the key and try again.")
+        }
+    }
+}
+
+struct ToggleRow: View {
+    let title: String, detail: String
+    @Binding var isOn: Bool
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                Text(detail).font(.system(size: 11.5)).foregroundColor(Theme.soft).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Toggle("", isOn: $isOn).labelsHidden().toggleStyle(.switch).tint(Theme.green)
+        }.padding(.vertical, 13)
+    }
+}
+
+// MARK: name the speakers
+
+struct SpeakersSheet: View {
+    let rec: Recording
+    @ObservedObject var s = AppState.shared
+    @State private var names: [String: String] = [:]
+    @State private var tf: TFile?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                Tile(symbol: "person.2.fill", tint: Theme.green, bg: Theme.tint, size: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Who said what?").font(.system(size: 21, weight: .semibold)).tracking(-0.5)
+                    Text("Names show in the transcript and on the replay page.").font(.system(size: 12)).foregroundColor(Theme.soft)
+                }
+                Spacer()
+            }.padding(.horizontal, 28).padding(.top, 26)
+
+            ScrollView {
+                VStack(spacing: 12) {
+                    if let tf {
+                        let order = Transcript.speakers(tf).filter { $0 != "You" }
+                        ForEach(Transcript.speakers(tf), id: \.self) { who in
+                            HStack(alignment: .top, spacing: 14) {
+                                Avatar(label: names[who].flatMap { $0.isEmpty ? nil : $0 } ?? who, style: Avatar.style(who, order))
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Labeled(label: who) { TextField("Add a name", text: Binding(get: { names[who] ?? "" }, set: { names[who] = $0 })).fieldBox() }
+                                    if let t = Transcript.turns(tf).first(where: { $0.who == who }) {
+                                        Text("\"\(String(t.text.prefix(80)))\(t.text.count > 80 ? "…" : "")\"  \(Transcript.stamp(t.start))")
+                                            .font(.system(size: 11.5)).foregroundColor(Theme.soft).lineLimit(2)
+                                    }
+                                }
+                            }.padding(.horizontal, 16).padding(.vertical, 14).card()
+                        }
+                    } else { Text("No transcript found.").font(.system(size: 13)).foregroundColor(Theme.soft) }
+                }.padding(.horizontal, 28).padding(.top, 20).padding(.bottom, 8)
+            }
+
+            HStack(spacing: 14) {
+                Text("Pip finds speakers on its own. Short interjections like \"yeah\" can fool it.")
+                    .font(.system(size: 11.5)).foregroundColor(Theme.soft).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 250, alignment: .leading)
+                Spacer()
+                Button("Cancel") { s.renaming = nil }.buttonStyle(GhostButton()).keyboardShortcut(.cancelAction)
+                Button("Save names") { s.saveNames(rec, names); s.renaming = nil }.buttonStyle(SolidButton()).keyboardShortcut(.defaultAction)
+            }.padding(.horizontal, 28).padding(.vertical, 16)
+        }
+        .frame(width: 520, height: 560)
+        .background(Theme.linen).foregroundColor(Theme.ink).tint(Theme.green)
+        .onAppear { tf = s.loadTranscript(rec); names = tf?.names ?? [:] }
+    }
+}

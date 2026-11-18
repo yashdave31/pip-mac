@@ -1,0 +1,16 @@
+// swift-tools-version:6.0
+import PackageDescription
+
+// Separate package: FluidAudio needs macOS 14+, the main app supports 13+. Runs as a short-lived helper process.
+let package = Package(
+    name: "PipTranscribe",
+    platforms: [.macOS(.v14)],
+    dependencies: [.package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.12.4")],
+    targets: [
+        .executableTarget(
+            name: "PipTranscribe",
+            dependencies: [.product(name: "FluidAudio", package: "FluidAudio")],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        )
+    ]
+)

@@ -1,0 +1,68 @@
+import Foundation
+import Security
+
+/// Non-secret settings live in a JSON file; the secret key lives in the Keychain.
+struct Config: Codable {
+    var endpoint = "storage.googleapis.com"   // or s3.amazonaws.com
+    var region = "auto"                        // GCS: "auto"; S3: e.g. "us-east-1"
+    var bucket = ""
+    var prefix = ""                            // e.g. "recordings/yash"
+    var accessKey = ""
+    var askConsent = true                      // "tell everyone you're recording" prompt
+    var transcribe = true                      // transcribe on this Mac after each call
+    var offerCalls = true                      // offer to record when a call app starts using the mic
+
+    init() {}
+    // tolerant decode so adding a field never wipes saved settings
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? endpoint
+        region = try c.decodeIfPresent(String.self, forKey: .region) ?? region
+        bucket = try c.decodeIfPresent(String.self, forKey: .bucket) ?? bucket
+        prefix = try c.decodeIfPresent(String.self, forKey: .prefix) ?? prefix
+        accessKey = try c.decodeIfPresent(String.self, forKey: .accessKey) ?? accessKey
+        askConsent = try c.decodeIfPresent(Bool.self, forKey: .askConsent) ?? askConsent
+        transcribe = try c.decodeIfPresent(Bool.self, forKey: .transcribe) ?? transcribe
+        offerCalls = try c.decodeIfPresent(Bool.self, forKey: .offerCalls) ?? offerCalls
+    }
+
+    static let dir: URL = {
+        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SkimaRecorder")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+    static var file: URL { dir.appendingPathComponent("config.json") }
+
+    static func load() -> Config {
+        (try? JSONDecoder().decode(Config.self, from: Data(contentsOf: file))) ?? Config()
+    }
+    func save() { try? JSONEncoder().encode(self).write(to: Config.file) }
+}
+
+enum Keychain {
+    private static let service = "ai.skima.recorder"
+    private static let account = "secret-key"
+
+    static func secret() -> String? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: service,
+                                kSecAttrAccount as String: account,
+                                kSecReturnData as String: true]
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+              let d = out as? Data else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+
+    static func setSecret(_ s: String) {
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                   kSecAttrService as String: service,
+                                   kSecAttrAccount as String: account]
+        SecItemDelete(base as CFDictionary)
+        guard !s.isEmpty else { return }
+        var add = base
+        add[kSecValueData as String] = Data(s.utf8)
+        SecItemAdd(add as CFDictionary, nil)
+    }
+}

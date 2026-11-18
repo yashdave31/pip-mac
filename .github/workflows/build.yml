@@ -1,0 +1,44 @@
+name: Build Pip
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15   # Apple Silicon; PipTranscribe (FluidAudio) needs macOS 14+
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .build
+            Transcribe/.build
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.swift', 'Transcribe/Package.swift', 'Transcribe/Package.resolved') }}
+          restore-keys: spm-${{ runner.os }}-
+
+      - name: Build Pip.app
+        run: ./build.sh
+
+      - name: Check the app is signed and complete
+        run: |
+          codesign --verify --deep --strict Pip.app
+          test -x Pip.app/Contents/Helpers/PipTranscribe
+          test -x Pip.app/Contents/Helpers/PipCore.app/Contents/MacOS/PipCore
+
+      - name: Self-test request signing
+        run: Pip.app/Contents/Helpers/PipCore.app/Contents/MacOS/PipCore --selftest
+
+      - name: Zip
+        run: ditto -c -k --keepParent Pip.app Pip-${{ github.sha }}.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pip-macOS
+          path: Pip-${{ github.sha }}.zip
+          if-no-files-found: error
+          retention-days: 30
