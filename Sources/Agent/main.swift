@@ -414,15 +414,27 @@ extension Agent {
         sub.font = .systemFont(ofSize: 12); sub.textColor = NSColor(srgbRed: 0.361, green: 0.392, blue: 0.345, alpha: 1)
         sub.frame = NSRect(x: 18, y: 32, width: 170, height: 16)
 
-        let rec = NSButton(title: "Record it", target: self, action: #selector(promptRecord))
-        rec.bezelStyle = .rounded; rec.bezelColor = NSColor(srgbRed: 0.18, green: 0.49, blue: 0.31, alpha: 1)
-        rec.contentTintColor = .white; rec.keyEquivalent = "\r"
-        rec.frame = NSRect(x: w - 168, y: 14, width: 76, height: 28)
-        let later = NSButton(title: "Not now", target: self, action: #selector(hidePromptAction))
-        later.bezelStyle = .rounded
-        later.frame = NSRect(x: w - 88, y: 14, width: 72, height: 28)
+        // Fixed colours, own drawing: system bezels turn unreadable on a non-activating panel and in dark mode.
+        func pill(_ t: String, _ action: Selector, fg: NSColor, bg: NSColor, border: NSColor?, x: CGFloat, w bw: CGFloat) -> NSButton {
+            let b = NSButton(frame: NSRect(x: x, y: 14, width: bw, height: 28))
+            b.isBordered = false; b.target = self; b.action = action
+            b.attributedTitle = NSAttributedString(string: t, attributes: [.font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: fg])
+            b.wantsLayer = true; b.layer?.cornerRadius = 14; b.layer?.backgroundColor = bg.cgColor
+            if let border { b.layer?.borderWidth = 1; b.layer?.borderColor = border.cgColor }
+            return b
+        }
+        let rec = pill("Record it", #selector(promptRecord), fg: .white, bg: NSColor(srgbRed: 0.169, green: 0.478, blue: 0.310, alpha: 1), border: nil, x: w - 180, w: 88)
+        rec.keyEquivalent = "\r"
+        let later = pill("Not now", #selector(hidePromptAction), fg: ink, bg: .white,
+                         border: NSColor(srgbRed: 0.871, green: 0.863, blue: 0.804, alpha: 1), x: w - 86, w: 70)
         [title, sub, rec, later].forEach { box.addSubview($0) }
         panel.contentView = box
+        if let i = CommandLine.arguments.firstIndex(of: "--dump-offer"), let r = box.bitmapImageRepForCachingDisplay(in: box.bounds) {   // dev aid
+            for (n, ap) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                box.appearance = NSAppearance(named: ap); box.cacheDisplay(in: box.bounds, to: r)
+                try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1] + "_\(n).png"))
+            }
+        }
 
         if let screen = NSScreen.main {
             let f = screen.visibleFrame
