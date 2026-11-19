@@ -86,6 +86,9 @@ struct AdvancedSection: View {
     @Binding var model: String
     var transcribe: Bool
     @Binding var video: String
+    @Binding var languages: [String]
+    @Binding var indic: String
+    @Binding var hindiScript: String
     @ObservedObject var s = AppState.shared
     @State private var open = ProcessInfo.processInfo.environment["PIP_ADV_OPEN"] != nil   // env only for screenshots
     @State private var note: String?
@@ -105,7 +108,10 @@ struct AdvancedSection: View {
 
             if open {
                 VStack(alignment: .leading, spacing: 0) {
-                    if transcribe { ModelSection(model: $model) } else {
+                    if transcribe {
+                        ModelSection(model: $model, languages: languages, indic: indic)
+                        if model == "auto" { Rectangle().fill(Theme.line2).frame(height: 1); LanguagesSection(languages: $languages, indic: $indic, hindiScript: $hindiScript) }
+                    } else {
                         Text("Turn on transcription in Preferences to choose a speech model.").font(.system(size: 11.5)).foregroundColor(Theme.soft).padding(.vertical, 13)
                     }
                     Rectangle().fill(Theme.line2).frame(height: 1)

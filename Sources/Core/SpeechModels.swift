@@ -7,6 +7,7 @@ struct SpeechModel: Identifiable, Hashable {
 
 enum SpeechModels {
     static let list: [SpeechModel] = [
+        .init(id: "auto", name: "Automatic", detail: "Parakeet for English and European languages, a multilingual Whisper model for Hindi and other languages. Uses the languages you add below.", size: "470 MB, more for added languages"),
         .init(id: "parakeet-v3", name: "Parakeet v3", detail: "25 European languages. Fast. The default.", size: "470 MB"),
         .init(id: "parakeet-v2", name: "Parakeet v2", detail: "English only, a little sharper for English.", size: "470 MB"),
         .init(id: "whisper:openai_whisper-tiny", name: "Whisper Tiny", detail: "99 languages. Smallest and quickest, roughest text.", size: "75 MB"),
@@ -15,17 +16,50 @@ enum SpeechModels {
         .init(id: "whisper:distil-whisper_distil-large-v3_turbo_600MB", name: "Distil-Whisper Large v3", detail: "English. Close to large accuracy, much faster.", size: "600 MB"),
     ]
     static let custom = "custom"
+
+    /// Languages Parakeet handles (everything else goes to Whisper in Automatic mode).
+    static let parakeetLanguages: Set<String> = ["en","bg","hr","cs","da","nl","et","fi","fr","de","el","hu","it","lv","lt","mt","pl","pt","ro","sk","sl","es","sv","ru","uk"]
+
+    /// Whisper's languages by code. Indian languages first, because that's who asked for this.
+    static let languages: [(code: String, name: String)] = [
+        ("en","English"),("hi","Hindi"),("bn","Bengali"),("ta","Tamil"),("te","Telugu"),("mr","Marathi"),("gu","Gujarati"),("kn","Kannada"),
+        ("ml","Malayalam"),("pa","Punjabi"),("ur","Urdu"),("ne","Nepali"),("as","Assamese"),("sa","Sanskrit"),("sd","Sindhi"),
+        ("ar","Arabic"),("zh","Chinese"),("ja","Japanese"),("ko","Korean"),("id","Indonesian"),("ms","Malay"),("th","Thai"),("vi","Vietnamese"),
+        ("tl","Tagalog"),("tr","Turkish"),("fa","Persian"),("he","Hebrew"),("sw","Swahili"),("af","Afrikaans"),("az","Azerbaijani"),("be","Belarusian"),
+        ("bs","Bosnian"),("ca","Catalan"),("cy","Welsh"),("eu","Basque"),("gl","Galician"),("hy","Armenian"),("is","Icelandic"),("ka","Georgian"),
+        ("kk","Kazakh"),("mk","Macedonian"),("mn","Mongolian"),("no","Norwegian"),("sr","Serbian"),("sq","Albanian"),("uz","Uzbek"),
+        ("bg","Bulgarian"),("hr","Croatian"),("cs","Czech"),("da","Danish"),("nl","Dutch"),("et","Estonian"),("fi","Finnish"),("fr","French"),
+        ("de","German"),("el","Greek"),("hu","Hungarian"),("it","Italian"),("lv","Latvian"),("lt","Lithuanian"),("mt","Maltese"),("pl","Polish"),
+        ("pt","Portuguese"),("ro","Romanian"),("sk","Slovak"),("sl","Slovenian"),("es","Spanish"),("sv","Swedish"),("ru","Russian"),("uk","Ukrainian"),
+    ]
+    static func languageName(_ code: String) -> String { languages.first { $0.code == code }?.name ?? code }
+    /// Which engine Automatic uses for a language.
+    static func engineFor(_ code: String) -> String { parakeetLanguages.contains(code) ? "Parakeet (on this Mac)" : "Whisper (on this Mac)" }
+
+    /// Choices for "model for other languages".
+    static let indicChoices: [SpeechModel] = [
+        .init(id: "whisper:openai_whisper-large-v3_947MB", name: "Whisper Large v3", detail: "Keeps the most Hindi. Slower: about as long as the call itself. The default.", size: "947 MB"),
+        .init(id: "whisper:openai_whisper-large-v3-v20240930_turbo_632MB", name: "Whisper Large v3 Turbo", detail: "Faster and smaller, but skips some Hindi.", size: "632 MB"),
+        .init(id: "whisper:openai_whisper-small_216MB", name: "Whisper Small", detail: "Lighter and quicker, rougher on Hindi.", size: "216 MB"),
+        .init(id: "whisper:Oriserve_Whisper-Hindi2Hinglish-Prime_889MB@nitinh/whisperkit-hinglish-coreml", name: "Hinglish fine-tune (experimental)", detail: "Tuned for Hindi written in Latin letters. Can repeat itself and skip stretches.", size: "889 MB"),
+    ]
     static var dir: URL { Config.dir.appendingPathComponent("models") }
 
     static func isCurated(_ id: String) -> Bool { list.contains { $0.id == id } }
     static func customVariant(_ id: String) -> String { id.hasPrefix("whisper:") && !isCurated(id) ? String(id.dropFirst(8)) : "" }
-    static func name(_ id: String) -> String { list.first { $0.id == id }?.name ?? "Whisper \(customVariant(id))" }
+    static func name(_ id: String) -> String { list.first { $0.id == id }?.name ?? indicChoices.first { $0.id == id }?.name ?? "Whisper \(customVariant(id))" }
 
     /// Is this model already on disk? (parakeet lives in FluidAudio's cache, whisper in our models folder)
-    static func downloaded(_ id: String) -> Bool {
+    static func downloaded(_ id: String, languages: [String]? = nil, indic: String? = nil) -> Bool {
         let fm = FileManager.default
         func has(_ base: URL, _ key: String) -> Bool {
             ((try? fm.contentsOfDirectory(atPath: base.path)) ?? []).contains { $0.contains(key) && !$0.hasPrefix(".") }
+        }
+        if id == "auto" {
+            let cfg = Config.load()   // saved settings; the editor passes its unsaved languages in
+            let langs = languages ?? cfg.languages, ind = indic ?? cfg.indicModel
+            let needMore = langs.contains { !parakeetLanguages.contains($0) }
+            return downloaded("parakeet-v3") && (!needMore || (downloaded("whisper:openai_whisper-base") && downloaded(ind)))
         }
         if id.hasPrefix("parakeet") {
             let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FluidAudio/Models")
@@ -41,14 +75,14 @@ enum SpeechModels {
 
 extension AppState {
     /// Downloads a model with the helper, reporting progress. Safe to call when one is already running (ignored).
-    func downloadModel(_ id: String) {
+    func downloadModel(_ id: String, languages: [String]? = nil, indic: String? = nil) {
         guard modelDownload == nil else { return }
         let helper = helperURL
         guard FileManager.default.isExecutableFile(atPath: helper.path) else { modelError = "The transcriber helper is missing from the app."; return }
         modelDownload = id; modelProgress = 0; modelError = nil
         let p = Process()
         p.executableURL = helper
-        p.arguments = ["--download", "--engine", id, "--models-dir", SpeechModels.dir.path]
+        p.arguments = ["--download", "--engine", id, "--models-dir", SpeechModels.dir.path] + (id == "auto" ? ["--languages", (languages ?? config.languages).joined(separator: ","), "--indic-model", indic ?? config.indicModel, "--hindi-script", config.hindiScript] : [])
         p.qualityOfService = .utility
         let out = Pipe(), err = Pipe(); p.standardOutput = out; p.standardError = err
         out.fileHandleForReading.readabilityHandler = { h in
@@ -76,6 +110,8 @@ extension AppState {
 /// Settings block: pick a model, see whether it's on this Mac, download it, or name any WhisperKit model.
 struct ModelSection: View {
     @Binding var model: String
+    var languages: [String]? = nil      // languages being edited (Automatic downloads what these need)
+    var indic: String? = nil
     @ObservedObject var s = AppState.shared
     @State private var custom = ""
 
@@ -87,7 +123,7 @@ struct ModelSection: View {
         _ = s.modelTick
         let id = effective
         let busy = s.modelDownload == id
-        let have = SpeechModels.downloaded(id)
+        let have = SpeechModels.downloaded(id, languages: languages, indic: indic)
         return VStack(alignment: .leading, spacing: 8) {
             Text("Speech model").font(.system(size: 13, weight: .semibold))
             Picker("", selection: Binding(get: { picked }, set: { v in
@@ -111,7 +147,7 @@ struct ModelSection: View {
                 } else if have {
                     Label("On this Mac", systemImage: "checkmark.circle.fill").font(.system(size: 12)).foregroundColor(Theme.green)
                 } else {
-                    Button("Download") { s.downloadModel(id) }.buttonStyle(SoftButton())
+                    Button("Download") { s.downloadModel(id, languages: languages, indic: indic) }.buttonStyle(SoftButton())
                         .disabled(picked == SpeechModels.custom && custom.trimmingCharacters(in: .whitespaces).isEmpty)
                     Text("Not downloaded yet. Pip also downloads it the first time it is needed.").font(.system(size: 11.5)).foregroundColor(Theme.soft)
                 }

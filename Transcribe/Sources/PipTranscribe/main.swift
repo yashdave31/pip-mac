@@ -8,6 +8,7 @@ import FluidAudio
 import AVFoundation
 import WhisperKit
 
+extension AVAudioFile { var duration: Double { Double(length) / processingFormat.sampleRate } }
 struct Word: Codable { var w: String; var s: Double; var e: Double; var who: String }
 struct Out: Codable { var engine: String; var duration: Double; var words: [Word] }
 
@@ -75,14 +76,68 @@ func dropMicLeak(_ words: [Word], mic: String?, sys: String?) -> [Word] {
     }
 }
 
+func normWord(_ s: String) -> [Character] { Array(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
+func similar(_ a: String, _ b: String) -> Double {
+    let x = normWord(a), y = normWord(b)
+    if x.isEmpty || y.isEmpty { return 0 }
+    if x == y { return 1 }
+    var prev = Array(0...y.count)
+    for i in 1...x.count {
+        var cur = [i] + Array(repeating: 0, count: y.count)
+        for j in 1...y.count { cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (x[i - 1] == y[j - 1] ? 0 : 1)) }
+        prev = cur
+    }
+    return 1 - Double(prev[y.count]) / Double(max(x.count, y.count))
+}
+
+/// When the call audio leaks into the mic (speakers, no headphones) the same speech is transcribed on both tracks.
+/// For each such pair keep the copy from the track where it is clearly louder: the mic if you are speaking, the call audio otherwise.
+/// Also shortens words that the model stretched over silence.
+func resolveEcho(_ words: [Word], mic: String?, sys: String?) -> [Word] {
+    var w = words
+    for i in w.indices { let m = 0.35 + 0.07 * Double(w[i].w.count); if w[i].e - w[i].s > m { w[i].e = w[i].s + m } }
+    guard let ml = Levels(path: mic), let sl = Levels(path: sys) else { return w }
+    var drop = Set<Int>()
+    let theirs = w.indices.filter { w[$0].who != "You" }
+    for i in w.indices where w[i].who == "You" {
+        for j in theirs where w[j].s < w[i].e + 0.6 && w[j].e > w[i].s - 0.6 && similar(w[i].w, w[j].w) >= 0.6 {
+            let m = ml.rms(w[i].s, w[i].e), c = sl.rms(w[j].s, w[j].e)
+            if m > 1.5 * c { drop.insert(j) } else { drop.insert(i) }   // you are the loud one, or the call is
+            break
+        }
+    }
+    return w.indices.filter { !drop.contains($0) }.map { w[$0] }
+}
+
+/// Whisper can loop ("Then? Then? Then? Then?"). Collapse any phrase of 1-6 words repeated 3+ times in a row down to two copies.
+func dropLoops(_ words: [Word]) -> [Word] {
+    var w = words
+    var changed = true
+    while changed {
+        changed = false
+        outer: for n in 1...6 {
+            var i = 0
+            while i + 3 * n <= w.count {
+                let key = w[i..<i + n].map { String(normWord($0.w)) }
+                var reps = 1
+                while i + (reps + 1) * n <= w.count, w[(i + reps * n)..<(i + (reps + 1) * n)].map({ String(normWord($0.w)) }) == key { reps += 1 }
+                if reps >= 3, !key.joined().isEmpty { w.removeSubrange((i + 2 * n)..<(i + reps * n)); changed = true; break outer }
+                i += 1
+            }
+        }
+    }
+    return w
+}
+
 func fail(_ msg: String) -> Never {
     FileHandle.standardError.write(Data((msg + "\n").utf8)); exit(1)
 }
 
 enum Engine {
-    case parakeet(AsrModelVersion), whisper(variant: String, repo: String)
+    case parakeet(AsrModelVersion), whisper(variant: String, repo: String), auto
     init(_ id: String) {
-        if id == "parakeet-v2" { self = .parakeet(.v2) }
+        if id == "auto" { self = .auto }
+        else if id == "parakeet-v2" { self = .parakeet(.v2) }
         else if id.hasPrefix("whisper:") {
             let rest = String(id.dropFirst("whisper:".count)).split(separator: "@", maxSplits: 1).map(String.init)
             self = .whisper(variant: rest[0], repo: rest.count > 1 ? rest[1] : "argmaxinc/whisperkit-coreml")
@@ -92,11 +147,12 @@ enum Engine {
         switch self {
         case .parakeet(let v): return v == .v2 ? "parakeet-tdt-0.6b-v2" : "parakeet-tdt-0.6b-v3"
         case .whisper(let v, _): return "whisper:" + v
+        case .auto: return "auto"
         }
     }
 }
 
-let engine = Engine(arg("--engine") ?? "parakeet-v3")
+var engine = Engine(arg("--engine") ?? "parakeet-v3")
 let modelsDir = arg("--models-dir").map { URL(fileURLWithPath: $0, isDirectory: true) }
 func report(_ f: Double) { print("progress \(f)"); fflush(stdout) }
 
@@ -105,11 +161,83 @@ func whisperFolder(_ variant: String, _ repo: String) async throws -> URL {
     try await WhisperKit.download(variant: variant, downloadBase: modelsDir, from: repo) { report($0.fractionCompleted) }
 }
 
+/// --detect-language FILE: which language is spoken, per 30 s window (small whisper model). Prints "lang prob" lines. Dev aid and used by Automatic mode.
+if let file = arg("--detect-language"), case .whisper(let variant, let repo) = engine {
+    do {
+        let folder = try await whisperFolder(variant, repo)
+        let pipe = try await WhisperKit(WhisperKitConfig(modelFolder: folder.path, verbose: false, logLevel: .error, prewarm: false, load: true, download: false))
+        let total = (try? AVAudioFile(forReading: URL(fileURLWithPath: file)))?.duration ?? 0
+        var t = 0.0
+        while t < max(total, 1) {
+            let buf = try AudioProcessor.loadAudio(fromPath: file, startTime: t, endTime: t + 30)
+            let r = try await pipe.detectLangauge(audioArray: AudioProcessor.convertBufferToArray(buffer: buf))
+            let top = r.langProbs.sorted { $0.value > $1.value }.prefix(3).map { "\($0.key)=\(String(format: "%.2f", $0.value))" }.joined(separator: " ")
+            print("window \(Int(t))s: \(top)")
+            t += 30
+        }
+        exit(0)
+    } catch { fail("language detection failed: \(error)") }
+}
+
+// ---- Automatic mode -----------------------------------------------------------------------------------------------
+// Parakeet is fast and excellent for English and 24 other European languages. It cannot do Hindi and most other Indian languages.
+// So: if none of the user's languages needs more than Parakeet, use it with no extra work. Otherwise listen to the call with a tiny
+// language-ID model (30 s windows) and send Hindi-family calls to a multilingual Whisper model; everything else stays on Parakeet.
+let parakeetLangs: Set<String> = ["en","bg","hr","cs","da","nl","et","fi","fr","de","el","hu","it","lv","lt","mt","pl","pt","ro","sk","sl","es","sv","ru","uk"]
+let userLangs: [String] = (arg("--languages") ?? "").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+let defaultIndic = "whisper:openai_whisper-large-v3_947MB"   // keeps far more of the Hindi than the Turbo variant did on real calls
+let hinglishPrompt = "Haan, theek hai. Main bol raha hoon ki yeh feature request wala meeting hai, usme global search discuss karna hai. Okay, let's do that."
+var forcedLanguage: String? = arg("--language")
+var promptText: String? = arg("--prompt")
+let devanagariPrompt = "हाँ, ठीक है। यह feature request वाला meeting है, उसमें global search discuss करना है। Okay, let's do that, फिर देखते हैं।"
+let hindiScript = arg("--hindi-script") ?? "devanagari"   // "devanagari" (Hindi in हिंदी, English stays Latin) or "latin" (Hinglish)
+var autoNote = ""
+
+func needsMoreThanParakeet() -> Bool { userLangs.contains { !parakeetLangs.contains($0) } }
+
+/// Decides the real engine for this call. Prints "auto: ..." lines the app logs.
+func resolveAuto(track: String?) async -> Engine {
+    guard needsMoreThanParakeet(), let track else { autoNote = "parakeet (your languages)"; return .parakeet(.v3) }
+    do {
+        let folder = try await whisperFolder("openai_whisper-base", "argmaxinc/whisperkit-coreml")
+        let pipe = try await WhisperKit(WhisperKitConfig(modelFolder: folder.path, verbose: false, logLevel: .error, prewarm: false, load: true, download: false))
+        let total = (try? AVAudioFile(forReading: URL(fileURLWithPath: track)))?.duration ?? 0
+        var counts: [String: Int] = [:], n = 0, t = 0.0
+        while t < max(total, 1), n < 12 {
+            let buf = try AudioProcessor.loadAudio(fromPath: track, startTime: t, endTime: t + 30)
+            let r = try await pipe.detectLangauge(audioArray: AudioProcessor.convertBufferToArray(buffer: buf))
+            var l = r.language; if l == "ur" { l = "hi" }   // Hindi and Urdu sound the same to a language-ID model; Hinglish gets called either
+            counts[l, default: 0] += 1; n += 1; t += 30
+        }
+        let other = counts.filter { !parakeetLangs.contains($0.key) }
+        let otherShare = Double(other.values.reduce(0, +)) / Double(max(n, 1))
+        print("auto: language windows \(counts) other-share \(String(format: "%.2f", otherShare))"); fflush(stdout)
+        guard otherShare >= 0.3, let dom = other.max(by: { $0.value < $1.value })?.key else { autoNote = "parakeet (language: mostly English/European)"; return .parakeet(.v3) }
+        // Hindi (and Hinglish): ask the multilingual model for English and show it the style, so Hindi comes out in Latin letters and English stays English.
+        if dom == "hi" {
+            if hindiScript == "latin" { if forcedLanguage == nil { forcedLanguage = "en" }; if promptText == nil { promptText = hinglishPrompt } }
+            else { if forcedLanguage == nil { forcedLanguage = "hi" }; if promptText == nil { promptText = devanagariPrompt } }   // mixed-script prompt: Hindi in Devanagari, English words stay English
+        }
+        else if forcedLanguage == nil { forcedLanguage = dom }
+        autoNote = "whisper (language: \(dom))"
+        let id = arg("--indic-model") ?? defaultIndic
+        return Engine(id)
+    } catch {
+        print("auto: language check failed (\(error)); using parakeet"); autoNote = "parakeet (language check failed)"; return .parakeet(.v3)
+    }
+}
+
 if CommandLine.arguments.contains("--download") {
     do {
         switch engine {
         case .parakeet(let v): _ = try await AsrModels.downloadAndLoad(version: v) { report($0.fractionCompleted) }
         case .whisper(let variant, let repo): _ = try await whisperFolder(variant, repo)
+        case .auto:
+            _ = try await AsrModels.downloadAndLoad(version: .v3) { report($0.fractionCompleted * 0.4) }
+            if needsMoreThanParakeet() {
+                _ = try await whisperFolder("openai_whisper-base", "argmaxinc/whisperkit-coreml")
+                if case .whisper(let v, let r) = Engine(arg("--indic-model") ?? defaultIndic) { _ = try await whisperFolder(v, r) }
+            }
         }
         report(1); print("done"); exit(0)
     } catch { fail("download failed: \(error)") }
@@ -119,47 +247,118 @@ guard let outPath = arg("--out") else { fail("usage: PipTranscribe --mic a.m4a -
 let tracks: [(String?, String)] = [(arg("--mic"), "You"), (arg("--sys"), "Them")]
 
 do {
-    print("stage: loading model (first run downloads it once)"); fflush(stdout)
-    var transcribeTrack: (String, String) async throws -> ([Word], Double)
-    switch engine {
-    case .parakeet(let v):
-        let models = try await AsrModels.downloadAndLoad(version: v)
-        let manager = AsrManager(config: .default)
-        try await manager.loadModels(models)
-        transcribeTrack = { path, who in
-            var state = TdtDecoderState.make()
-            let r = try await manager.transcribe(URL(fileURLWithPath: path), decoderState: &state)
-            return (words(from: r, who: who), r.duration)
-        }
-    case .whisper(let variant, let repo):
-        let folder = try await whisperFolder(variant, repo)
-        let pipe = try await WhisperKit(WhisperKitConfig(modelFolder: folder.path, verbose: false, logLevel: .error, prewarm: false, load: true, download: false))
-        var lang: String?   // detected on the first (call audio) track, reused for the mic: detecting on a near-silent mic invents languages
-        transcribeTrack = { path, who in
-            let opts = DecodingOptions(task: .transcribe, language: lang, detectLanguage: lang == nil, wordTimestamps: true)
-            let results = try await pipe.transcribe(audioPath: path, decodeOptions: opts)
-            if lang == nil, let l = results.first?.language, !l.isEmpty { lang = l }
-            let ws = results.flatMap { $0.allWords }.compactMap { t -> Word? in
-                let text = t.word.trimmingCharacters(in: .whitespaces)
-                // whisper also emits markers like [BLANK_AUDIO] or (music); they are not speech
-                if text.hasPrefix("[") || text.hasSuffix("]") || text.hasPrefix("_") || (text.hasPrefix("(") && text.hasSuffix(")")) { return nil }
-                return text.isEmpty ? nil : Word(w: text, s: Double(t.start), e: Double(t.end), who: who)
+    if case .auto = engine { engine = await resolveAuto(track: [arg("--sys"), arg("--mic")].compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0) }) }
+    func attempt(_ e: Engine, _ hintLang: String?, _ hintPrompt: String?) async throws -> ([Word], Double) {
+        print("stage: loading model (first run downloads it once)"); fflush(stdout)
+        var transcribeTrack: (String, String) async throws -> ([Word], Double)
+        switch e {
+        case .parakeet, .auto:
+            var v = AsrModelVersion.v3; if case .parakeet(let pv) = e { v = pv }
+            let models = try await AsrModels.downloadAndLoad(version: v)
+            let manager = AsrManager(config: .default)
+            try await manager.loadModels(models)
+            transcribeTrack = { path, who in
+                var state = TdtDecoderState.make()
+                let r = try await manager.transcribe(URL(fileURLWithPath: path), decoderState: &state)
+                return (words(from: r, who: who), r.duration)
             }
-            return (ws, ws.map(\.e).max() ?? 0)
+        case .whisper(let variant, let repo):
+            let folder = try await whisperFolder(variant, repo)
+            let pipe = try await WhisperKit(WhisperKitConfig(modelFolder: folder.path, verbose: false, logLevel: .error, prewarm: false, load: true, download: false))
+            var lang: String?   // detected on the first (call audio) track, reused for the mic: detecting on a near-silent mic invents languages
+            transcribeTrack = { path, who in
+                // --language forces a language; --prompt shows the model the style to write in (e.g. romanized Hinglish).
+                let forced = hintLang
+                var promptTokens: [Int]? = nil
+                if let text = hintPrompt, let tok = pipe.tokenizer {
+                    promptTokens = tok.encode(text: " " + text).filter { $0 < tok.specialTokens.specialTokenBegin }
+                }
+                let use = forced ?? lang
+                let opts = DecodingOptions(task: .transcribe, language: use, detectLanguage: use == nil, wordTimestamps: true, promptTokens: promptTokens)
+                // Our own 25 s pieces, each decoded on its own: when Whisper stumbles on one stretch (it sometimes returns nothing for
+                // mixed-language speech) the rest of the call is not lost, and word times stay anchored to the real clock.
+                let total = (try? AVAudioFile(forReading: URL(fileURLWithPath: path)))?.duration ?? 0
+                var timings: [(word: String, start: Float, end: Float)] = []
+                var t0 = 0.0
+                while t0 < max(total, 0.1) {
+                    let buf = try AudioProcessor.loadAudio(fromPath: path, startTime: t0, endTime: min(t0 + 25, total))
+                    let piece = AudioProcessor.convertBufferToArray(buffer: buf)
+                    if piece.count > 8_000 {   // skip slivers under 0.5 s
+                        var r = try await pipe.transcribe(audioArray: piece, decodeOptions: opts)
+                        // Audible speech but nothing written: Whisper's "no speech" shortcut misfired. Retry this piece with it off, then without the hint.
+                        let level = (piece.reduce(0) { $0 + $1 * $1 } / Float(piece.count)).squareRoot()
+                        func spoken(_ x: [TranscriptionResult]) -> Bool {
+                            x.flatMap { $0.segments }.contains { !$0.text.replacingOccurrences(of: "<\\|[^|]*\\|>", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                        }
+                        if !spoken(r), level > 0.008 {
+                            var o2 = opts; o2.noSpeechThreshold = nil; o2.logProbThreshold = nil
+                            r = try await pipe.transcribe(audioArray: piece, decodeOptions: o2)
+                            if !spoken(r) {
+                                var o3 = o2; o3.promptTokens = nil; o3.language = nil; o3.detectLanguage = true
+                                r = try await pipe.transcribe(audioArray: piece, decodeOptions: o3)
+                            }
+                        }
+                        if lang == nil, let l = r.first?.language, !l.isEmpty { lang = l }
+                        // Whisper's per-word times collapse (several words at the same instant) but its segment times are sound:
+                        // spread each segment's words across the segment, in proportion to word length.
+                        if ProcessInfo.processInfo.environment["PIP_DEBUG"] != nil { print("chunk \(Int(t0))s: segments=\(r.flatMap { $0.segments }.count) level=\(level) lang=\(r.first?.language ?? "?") text=\(r.flatMap { $0.segments }.map(\.text).joined().prefix(90))"); fflush(stdout) }
+                        for seg in r.flatMap({ $0.segments }) {
+                            let clean = seg.text.replacingOccurrences(of: "<\\|[^|]*\\|>", with: " ", options: .regularExpression)   // Whisper timing/special markers
+                            let parts = clean.replacingOccurrences(of: "\u{FFFD}", with: "").split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init)   // drop broken-character marks from chunk edges
+                            guard !parts.isEmpty else { continue }
+                            let a = Double(seg.start) + t0, b = max(Double(seg.end) + t0, a + 0.2)
+                            let weights = parts.map { Double(max($0.count, 1)) }, sum = weights.reduce(0, +)
+                            var at = a
+                            for (k, wd) in parts.enumerated() {
+                                let d = (b - a) * weights[k] / sum
+                                timings.append((wd, Float(at), Float(at + d))); at += d
+                            }
+                        }
+                    }
+                    t0 += 25
+                }
+                let ws = timings.compactMap { t -> Word? in
+                    let text = t.word.trimmingCharacters(in: .whitespaces)
+                    // whisper also emits markers like [BLANK_AUDIO] or (music); they are not speech
+                    if text.hasPrefix("[") || text.hasSuffix("]") || text.hasPrefix("_") || (text.hasPrefix("(") && text.hasSuffix(")")) { return nil }
+                    return text.isEmpty ? nil : Word(w: text, s: Double(t.start), e: Double(t.end), who: who)
+                }
+                return (ws, ws.map(\.e).max() ?? 0)
+            }
         }
-    }
 
-    var all: [Word] = []
-    var duration = 0.0
-    for (path, who) in tracks.reversed() {   // call audio first: cleaner, and it sets the language for the mic track
-        guard let path, FileManager.default.fileExists(atPath: path) else { continue }
-        print("stage: transcribing \(who)"); fflush(stdout)
-        let (ws, d) = try await transcribeTrack(path, who)
-        duration = max(duration, d)
-        all += ws
+        var all: [Word] = []
+        var duration = 0.0
+        for (path, who) in tracks.reversed() {   // call audio first: cleaner, and it sets the language for the mic track
+            guard let path, FileManager.default.fileExists(atPath: path) else { continue }
+            print("stage: transcribing \(who)"); fflush(stdout)
+            let (ws, d) = try await transcribeTrack(path, who)
+            duration = max(duration, d)
+            all += ws
+        }
+        return (all, duration)
+    }
+    let wasAuto: Bool = { if case .auto = Engine(arg("--engine") ?? "") { return true }; return false }()
+    let audioSeconds = tracks.compactMap { $0.0 }.compactMap { try? AVAudioFile(forReading: URL(fileURLWithPath: $0)).duration }.max() ?? 0
+    var (all, duration) = try await attempt(engine, forcedLanguage, promptText)
+
+    // Safety net for Automatic: Whisper sometimes returns almost nothing on short mixed-language audio. Retry without the style hint, then fall back to Parakeet.
+    func thin(_ n: Int) -> Bool { Double(n) < 0.3 * max(audioSeconds, 10) }
+    if wasAuto, case .whisper = engine, thin(all.count) {
+        print("auto: whisper result too thin (\(all.count) words); retrying without the style hint"); fflush(stdout)
+        var retry = try await attempt(engine, nil, nil)
+        if thin(retry.0.count) {
+            print("auto: still thin; falling back to parakeet"); fflush(stdout)
+            autoNote += ", fell back to parakeet"
+            engine = .parakeet(.v3)
+            retry = try await attempt(.parakeet(.v3), nil, nil)
+        } else { autoNote += ", retried without hint" }
+        (all, duration) = retry
     }
     all.sort { $0.s < $1.s }
+    all = dropLoops(all)
     all = dropMicLeak(all, mic: arg("--mic"), sys: arg("--sys"))
+    all = resolveEcho(all, mic: arg("--mic"), sys: arg("--sys"))
 
     // Split "Them" into Speaker 1, 2, 3... (who spoke when). Never fatal: on any problem the words stay "Them".
     if let sysPath = arg("--sys"), FileManager.default.fileExists(atPath: sysPath), !CommandLine.arguments.contains("--no-diarize") {
@@ -184,7 +383,7 @@ do {
         }
     }
 
-    let data = try JSONEncoder().encode(Out(engine: engine.label, duration: duration, words: all))
+    let data = try JSONEncoder().encode(Out(engine: autoNote.isEmpty ? engine.label : "auto: " + engine.label + " [" + autoNote + "]", duration: duration, words: all))
     try data.write(to: URL(fileURLWithPath: outPath), options: .atomic)
     print("done: \(all.count) words"); fflush(stdout)
 } catch {

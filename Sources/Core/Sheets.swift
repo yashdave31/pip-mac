@@ -31,6 +31,9 @@ struct SettingsView: View {
     @State private var model = "parakeet-v3"
     @State private var autoUpload = true
     @State private var videoQuality = "sharp"
+    @State private var languages = ["en"]
+    @State private var indicModel = "whisper:openai_whisper-large-v3_947MB"
+    @State private var hindiScript = "devanagari"
     @State private var hkKey = 15
     @State private var hkMods = 6144
     @State private var hkLabel = "⌃⌥R"
@@ -121,7 +124,7 @@ struct SettingsView: View {
                     Rectangle().fill(Theme.line2).frame(height: 1).padding(.vertical, 14)
 
                     // ---------- Advanced (collapsed)
-                    AdvancedSection(model: $model, transcribe: transcribe, video: $videoQuality)
+                    AdvancedSection(model: $model, transcribe: transcribe, video: $videoQuality, languages: $languages, indic: $indicModel, hindiScript: $hindiScript)
                 }.padding(.horizontal, 30).padding(.top, 22).padding(.bottom, 18)
             }
 
@@ -142,7 +145,7 @@ struct SettingsView: View {
     private func load() {
         let c = s.config
         endpoint = c.endpoint; region = c.region; bucket = c.bucket; prefix = c.prefix; access = c.accessKey
-        ask = c.askConsent; transcribe = c.transcribe; offerCalls = c.offerCalls; model = c.model; autoUpload = c.autoUpload; videoQuality = c.videoQuality
+        ask = c.askConsent; transcribe = c.transcribe; offerCalls = c.offerCalls; model = c.model; autoUpload = c.autoUpload; videoQuality = c.videoQuality; languages = c.languages; indicModel = c.indicModel; hindiScript = c.hindiScript
         hkKey = c.hotkeyKey; hkMods = c.hotkeyMods; hkLabel = c.hotkeyLabel
         provider = c.endpoint.contains("googleapis") ? .gcs : (c.endpoint == "s3.amazonaws.com" ? .s3 : .other)
     }
@@ -154,7 +157,7 @@ struct SettingsView: View {
         c.bucket = bucket.trimmingCharacters(in: .whitespaces)
         c.prefix = prefix.trimmingCharacters(in: .whitespaces)
         c.accessKey = access.trimmingCharacters(in: .whitespaces)
-        c.askConsent = ask; c.transcribe = transcribe; c.offerCalls = offerCalls; c.model = model; c.autoUpload = autoUpload; c.videoQuality = videoQuality
+        c.askConsent = ask; c.transcribe = transcribe; c.offerCalls = offerCalls; c.model = model; c.autoUpload = autoUpload; c.videoQuality = videoQuality; c.languages = languages; c.indicModel = indicModel; c.hindiScript = hindiScript
         c.hotkeyKey = hkKey; c.hotkeyMods = hkMods; c.hotkeyLabel = hkLabel
         return c
     }

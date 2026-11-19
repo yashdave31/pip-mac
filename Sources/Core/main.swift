@@ -227,7 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     png(MainView(), 960, 640, "setup")
     st.screenOK = true; st.setupSkipped = true
     png(SettingsView(close: {}), 560, 700, "settings")
-    png(AdvancedSection(model: .constant("parakeet-v3"), transcribe: true, video: .constant("sharp")).padding(30).frame(width: 560).background(Theme.linen), 560, 780, "advanced")
+    png(AdvancedSection(model: .constant("auto"), transcribe: true, video: .constant("sharp"), languages: .constant(["en", "hi"]), indic: .constant("whisper:openai_whisper-large-v3_947MB"), hindiScript: .constant("devanagari")).padding(30).frame(width: 560).background(Theme.linen), 560, 780, "advanced")
     png(SpeakersSheet(rec: st.recordings[0]), 520, 560, "speakers")
     try? FileManager.default.removeItem(at: st.transcriptURL(st.recordings[0]))
 }

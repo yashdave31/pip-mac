@@ -16,7 +16,10 @@ struct Config: Codable {
     var hotkeyLabel = "⌃⌥R"                    // how the shortcut is shown to the user
     var videoQuality = "sharp"                 // "sharp" (up to 1920 wide) or "light" (1280 wide, smaller files)
     var autoUpload = true                      // upload right after the call is transcribed; off = upload by hand
-    var model = "parakeet-v3"                  // speech engine id: parakeet-v3, parakeet-v2, whisper:<variant>
+    var model = "auto"                         // speech engine id: auto, parakeet-v3, parakeet-v2, whisper:<variant>
+    var languages = ["en"]                     // languages you speak on calls (Automatic uses them to pick a model)
+    var indicModel = "whisper:openai_whisper-large-v3_947MB"   // what Automatic uses for languages Parakeet can't do
+    var hindiScript = "devanagari"             // "devanagari" or "latin" (Hinglish)
 
     init() {}
     // tolerant decode so adding a field never wipes saved settings
@@ -31,6 +34,9 @@ struct Config: Codable {
         transcribe = try c.decodeIfPresent(Bool.self, forKey: .transcribe) ?? transcribe
         offerCalls = try c.decodeIfPresent(Bool.self, forKey: .offerCalls) ?? offerCalls
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? model
+        languages = try c.decodeIfPresent([String].self, forKey: .languages) ?? languages
+        indicModel = try c.decodeIfPresent(String.self, forKey: .indicModel) ?? indicModel
+        hindiScript = try c.decodeIfPresent(String.self, forKey: .hindiScript) ?? hindiScript
         autoUpload = try c.decodeIfPresent(Bool.self, forKey: .autoUpload) ?? autoUpload
         videoQuality = try c.decodeIfPresent(String.self, forKey: .videoQuality) ?? videoQuality
         hotkeyKey = try c.decodeIfPresent(Int.self, forKey: .hotkeyKey) ?? hotkeyKey

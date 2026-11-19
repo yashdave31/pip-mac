@@ -27,11 +27,11 @@ struct DayGroup: Identifiable { let id: String; let title: String; let items: [R
 /// Runs the PipTranscribe helper (Parakeet v3 on this Mac) as a short-lived process.
 enum Transcriber {
     /// nil = success, otherwise the error text.
-    static func run(helper: URL, mic: URL, sys: URL, out: URL, engine: String) async -> String? {
+    static func run(helper: URL, mic: URL, sys: URL, out: URL, engine: String, languages: [String] = [], indic: String = "", hindiScript: String = "devanagari") async -> String? {
         await withCheckedContinuation { (c: CheckedContinuation<String?, Never>) in
             let p = Process()
             p.executableURL = helper
-            p.arguments = ["--mic", mic.path, "--sys", sys.path, "--out", out.path, "--engine", engine, "--models-dir", SpeechModels.dir.path]
+            p.arguments = ["--mic", mic.path, "--sys", sys.path, "--out", out.path, "--engine", engine, "--models-dir", SpeechModels.dir.path] + (engine == "auto" ? ["--languages", languages.joined(separator: ","), "--indic-model", indic, "--hindi-script", hindiScript] : [])
             p.qualityOfService = .utility
             let err = Pipe(); p.standardError = err; p.standardOutput = FileHandle.nullDevice
             p.terminationHandler = { proc in
@@ -296,7 +296,7 @@ final class AppState: ObservableObject {
             logLine("transcribe failed: helper missing at \(helperURL.path)"); return
         }
         transcribing = id
-        let error = await Transcriber.run(helper: helperURL, mic: mic, sys: sys, out: transcriptURL(rec), engine: config.model)
+        let error = await Transcriber.run(helper: helperURL, mic: mic, sys: sys, out: transcriptURL(rec), engine: config.model, languages: config.languages, indic: config.indicModel, hindiScript: config.hindiScript)
         transcribing = nil
         if let e = error {
             update(id) { $0.transcript = .failed; $0.tError = e }
@@ -366,7 +366,8 @@ final class AppState: ObservableObject {
     func loadTranscript(_ rec: Recording) -> TFile? {
         let k = stem(rec)
         if let c = transcriptCache[k] { return c }
-        guard let tf = (try? Data(contentsOf: transcriptURL(rec))).flatMap({ try? JSONDecoder().decode(TFile.self, from: $0) }) else { return nil }
+        guard let raw = (try? Data(contentsOf: transcriptURL(rec))).flatMap({ try? JSONDecoder().decode(TFile.self, from: $0) }) else { return nil }
+        let tf = Transcript.cleaned(raw)   // old and new transcripts alike: no duplicated echo, no word-per-turn fragments
         transcriptCache[k] = tf
         searchText[k] = tf.words.map(\.w).joined(separator: " ").lowercased()
         return tf

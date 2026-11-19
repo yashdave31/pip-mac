@@ -19,6 +19,51 @@ enum Transcript {
         return seen
     }
 
+    private static func norm(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+
+    /// 0...1 similarity of two short words (1 = same).
+    private static func similarity(_ a: String, _ b: String) -> Double {
+        let x = Array(norm(a)), y = Array(norm(b))
+        if x.isEmpty || y.isEmpty { return 0 }
+        if x == y { return 1 }
+        var prev = Array(0...y.count)
+        for i in 1...x.count {
+            var cur = [i] + Array(repeating: 0, count: y.count)
+            for j in 1...y.count { cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (x[i - 1] == y[j - 1] ? 0 : 1)) }
+            prev = cur
+        }
+        return 1 - Double(prev[y.count]) / Double(max(x.count, y.count))
+    }
+
+    /// Tidies a raw transcript for reading. The raw file is not changed.
+    ///  1. Words stretched over silence (a 12 s "from.") are shortened to a believable length.
+    ///  2. Echo: when the call audio leaks into the mic, the same speech shows up under "You" and under "Them" at the same moment.
+    ///     A "You" word that matches an overlapping "Them" word is the echo, so it is dropped.
+    ///  3. A one- or two-word flip to another speaker between two stretches of the same speaker is folded back in.
+    static func cleaned(_ f: TFile) -> TFile {
+        var w = f.words.sorted { $0.s < $1.s }
+        for i in w.indices {
+            let maxD = 0.35 + 0.07 * Double(w[i].w.count)
+            if w[i].e - w[i].s > maxD { w[i].e = w[i].s + maxD }
+        }
+        let others = w.filter { $0.who != "You" }
+        w = w.filter { m in
+            guard m.who == "You" else { return true }
+            return !others.contains { o in o.s < m.e + 0.6 && o.e > m.s - 0.6 && similarity(o.w, m.w) >= 0.6 }
+        }
+        // fold short flips: A A [B] A A  ->  A A A A A  (up to 2 words, under 1.2 s)
+        var i = 0
+        while i < w.count {
+            var j = i
+            while j < w.count && w[j].who == w[i].who { j += 1 }
+            if i > 0, j < w.count, j - i <= 2, w[j - 1].e - w[i].s < 1.2, w[i - 1].who == w[j].who {
+                for k in i..<j { w[k].who = w[i - 1].who }
+            }
+            i = j
+        }
+        var out = f; out.words = w; return out
+    }
+
     /// Merge consecutive words from the same speaker into turns (a pause of 2s+ starts a new turn).
     static func turns(_ f: TFile) -> [Turn] {
         var out: [Turn] = []
