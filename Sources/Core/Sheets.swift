@@ -95,7 +95,7 @@ struct SettingsView: View {
                     }
                     HStack(alignment: .top, spacing: 18) {
                         Labeled(label: "Bucket") { TextField("", text: $bucket).fieldBox() }
-                        Labeled(label: "Folder") { TextField("recordings/yash", text: $prefix).fieldBox() }
+                        Labeled(label: "Folder") { TextField("recordings", text: $prefix).fieldBox() }
                     }.padding(.top, 16)
                     HStack(alignment: .top, spacing: 18) {
                         Labeled(label: "Access key ID") { TextField("", text: $access).fieldBox() }

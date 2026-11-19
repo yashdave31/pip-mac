@@ -199,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     st.config.bucket = "halden-calls"; st.config.accessKey = "GOOG1E"; st.hasSecret = true
     let now = Date()
     st.recordings = [
-        Recording(file: "2026-11-18_14-03-48.mp4", date: now, duration: 1334, bytes: 212_000_000, state: .uploaded, uri: "gs://halden-calls/recordings/yash/a.mp4", transcript: .done, key: "recordings/yash/2026-11-18/2026-11-18_14-03-48.mp4", speakers: 3, title: "Acme renewal call"),
+        Recording(file: "2026-11-18_14-03-48.mp4", date: now, duration: 1334, bytes: 212_000_000, state: .uploaded, uri: "gs://halden-calls/recordings/a.mp4", transcript: .done, key: "recordings/2026-11-18/2026-11-18_14-03-48.mp4", speakers: 3, title: "Acme renewal call"),
         Recording(file: "2026-11-18_11-30-00.mp4", date: now.addingTimeInterval(-9000), duration: 2460, bytes: 301_000_000, state: .pending, transcript: .pending),
         Recording(file: "2026-11-17_16-45-00.mp4", date: now.addingTimeInterval(-86400), duration: 1080, bytes: 98_000_000, state: .uploaded, transcript: .done, key: "k", speakers: 2),
         Recording(file: "2026-11-17_10-00-00.mp4", date: now.addingTimeInterval(-92000), duration: 900, bytes: 60_000_000, state: .uploaded, transcript: .failed, key: "k2")]

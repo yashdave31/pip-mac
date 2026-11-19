@@ -6,7 +6,7 @@ struct Config: Codable {
     var endpoint = "storage.googleapis.com"   // or s3.amazonaws.com
     var region = "auto"                        // GCS: "auto"; S3: e.g. "us-east-1"
     var bucket = ""
-    var prefix = ""                            // e.g. "recordings/yash"
+    var prefix = ""                            // e.g. "recordings"
     var accessKey = ""
     var askConsent = true                      // "tell everyone you're recording" prompt
     var transcribe = true                      // transcribe on this Mac after each call
