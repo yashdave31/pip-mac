@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Quit ~30s after nothing is happening, so memory goes back to the system.
     func idleCheck() {
-        let busy = s.phase != .idle || window?.isVisible == true || s.isUploading
+        let busy = s.phase != .idle || window?.isVisible == true || s.isUploading || s.transcribing != nil
         idleTicks = busy ? 0 : idleTicks + 1
         if idleTicks >= 3 { NSApp.terminate(nil) }
     }
@@ -202,22 +202,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Recording(file: "2026-11-18_14-03-48.mp4", date: now, duration: 1334, bytes: 212_000_000, state: .uploaded, uri: "gs://halden-calls/recordings/a.mp4", transcript: .done, key: "recordings/2026-11-18/2026-11-18_14-03-48.mp4", speakers: 3, title: "Acme renewal call"),
         Recording(file: "2026-11-18_11-30-00.mp4", date: now.addingTimeInterval(-9000), duration: 2460, bytes: 301_000_000, state: .pending, transcript: .pending),
         Recording(file: "2026-11-17_16-45-00.mp4", date: now.addingTimeInterval(-86400), duration: 1080, bytes: 98_000_000, state: .uploaded, transcript: .done, key: "k", speakers: 2),
-        Recording(file: "2026-11-17_10-00-00.mp4", date: now.addingTimeInterval(-92000), duration: 900, bytes: 60_000_000, state: .uploaded, transcript: .failed, key: "k2")]
-    let sample = TFile(engine: "parakeet", duration: 130, words:
-        words("You", 0, "Thanks for making time, both of you. I'd like to start with how your team handles renewals today, then show you the dashboard.")
-        + words("Speaker 1", 14, "Sure. We run about forty accounts a month, and most of the tracking still lives in spreadsheets and email threads.")
-        + words("Speaker 2", 31, "Follow-ups are our biggest gap. Deals go quiet and nobody notices for a week.")
-        + words("You", 44, "That's exactly where automated reminders help. Let me share my screen and walk through a sample workflow.")
-        + words("Speaker 1", 80, "Does this connect to Salesforce? That's where our reps spend their day.")
-        + words("You", 92, "Yes, the Salesforce sync is built in. I'd suggest a two-week pilot on one team before we talk about rollout."),
-        names: ["Speaker 1": "Marisol Ibarra", "Speaker 2": "Tomasz Wieczorek"])
+        Recording(file: "2026-11-17_10-00-00.mp4", date: now.addingTimeInterval(-92000), duration: 900, bytes: 60_000_000, state: .uploaded, transcript: .done, key: "k2", speakers: 2)]
+    // Each website page gets its own people and call (PIP_SAMPLE=sales|support|business|general).
+    typealias Seg = (String, Double, String)
+    let kind = ProcessInfo.processInfo.environment["PIP_SAMPLE"] ?? "sales"
+    var segs: [Seg]; var names: [String: String]; var callTitle: String; var nSpeakers: Int
+    switch kind {
+    case "support":
+        callTitle = "Whitfield QBR"; names = ["Speaker 1": "Dana Whitfield"]; nSpeakers = 2
+        segs = [("You", 0, "Thanks for joining, Dana. How has the new support setup worked out for your team?"),
+                ("Speaker 1", 12, "Honestly, it is night and day. Response time dropped from two days to two hours."),
+                ("You", 26, "That is great to hear. Anything still frustrating?"),
+                ("Speaker 1", 34, "Not a thing. The team loves it. We want to add ten more seats, and we are renewing for two years."),
+                ("You", 52, "Wonderful. I will send the quote today and set up training for the new team."),
+                ("Speaker 1", 66, "Perfect. Thank you, this has been the best change we made this year."),
+                ("You", 80, "Thank you, Dana. That really means a lot to the whole team.")]
+    case "business":
+        callTitle = "Fabrikam scope call"; names = ["Speaker 1": "Mei Tanaka", "Speaker 2": "Rafael Duarte"]; nSpeakers = 3
+        segs = [("You", 0, "Thanks both. Let us confirm the scope for phase one, then the budget and the timeline."),
+                ("Speaker 1", 12, "We need the reporting dashboard and the data import. The mobile app can wait until phase two."),
+                ("Speaker 2", 30, "Our budget for phase one is around forty thousand, and it has to be approved by the end of the quarter."),
+                ("You", 48, "That works. I would plan eight weeks, starting the first Monday of next month."),
+                ("Speaker 1", 66, "Eight weeks is fine as long as we can review a demo every two weeks."),
+                ("You", 80, "Agreed. I will send the written proposal by Friday with the milestones.")]
+    case "general":
+        callTitle = "Project kickoff"; names = ["Speaker 1": "Priya Nair", "Speaker 2": "Daniel Okafor"]; nSpeakers = 3
+        segs = [("You", 0, "Welcome, everyone. Today we agree who owns what, and the launch date."),
+                ("Speaker 1", 12, "Design will be ready by the fifteenth, then we hand off to engineering."),
+                ("Speaker 2", 28, "Engineering needs two weeks of testing before we can launch."),
+                ("You", 44, "So the launch is the thirtieth. Priya owns design and Daniel owns testing."),
+                ("Speaker 1", 60, "Can we review progress every Tuesday?"),
+                ("You", 68, "Yes, Tuesdays at ten. I will send the invite.")]
+    default:
+        callTitle = "Northwind discovery call"; names = ["Speaker 1": "Amara Osei", "Speaker 2": "Jonas Lindqvist"]; nSpeakers = 3
+        segs = [("You", 0, "Thanks for making time, both of you. I would like to start with how your team handles renewals today, then show you the dashboard."),
+                ("Speaker 1", 14, "Sure. We run about forty accounts a month, and most of the tracking still lives in spreadsheets and email threads."),
+                ("Speaker 2", 31, "Follow-ups are our biggest gap. Deals go quiet and nobody notices for a week."),
+                ("You", 44, "That is exactly where automated reminders help. Let me share my screen and walk through a sample workflow."),
+                ("Speaker 1", 80, "Does this connect to Salesforce? That is where our reps spend their day."),
+                ("You", 92, "Yes, the Salesforce sync is built in. I would suggest a two-week pilot on one team before we talk about rollout.")]
+    }
+    st.recordings[0].title = callTitle; st.recordings[0].speakers = nSpeakers
+    let sample = TFile(engine: "parakeet", duration: 130, words: segs.flatMap { words($0.0, $0.1, $0.2) }, names: names)
     if let d = try? JSONEncoder().encode(sample) { try? d.write(to: st.transcriptURL(st.recordings[0])) }
     st.selectedID = st.recordings[0].id
     png(MainView(), 960, 640, "library")
-    st.query = "pilot"
+    st.query = ["support": "renewing", "business": "budget", "general": "launch"][kind] ?? "pilot"
     png(MainView(), 960, 640, "search")
     st.query = ""
-    st.phase = .recording; st.elapsed = 754; st.startedAt = now.addingTimeInterval(-754); st.currentTitle = "Globex demo"
+    st.phase = .recording; st.elapsed = 581; st.startedAt = now.addingTimeInterval(-581); st.currentTitle = "Globex demo"
     png(MainView(), 960, 640, "recording")
     st.phase = .idle; st.currentTitle = ""
     st.config.autoUpload = false; st.recordings[1].transcript = .done; st.selectedID = st.recordings[1].id

@@ -196,6 +196,23 @@ struct SpeakersSheet: View {
     @ObservedObject var s = AppState.shared
     @State private var names: [String: String] = [:]
     @State private var tf: TFile?
+    @State private var confirmMerge = false
+
+    /// Speakers the rep gave the same name (ignoring case), e.g. ["Speaker 1", "Speaker 2"] both "Dan".
+    private var sameName: [[String]] {
+        guard let tf else { return [] }
+        func key(_ w: String) -> String { (names[w] ?? "").trimmingCharacters(in: .whitespaces).lowercased() }
+        let sp = Transcript.speakers(tf); var seen = Set<String>(); var out: [[String]] = []
+        for w in sp where !key(w).isEmpty && seen.insert(key(w)).inserted {
+            let g = sp.filter { key($0) == key(w) }
+            if g.count > 1 { out.append(g) }
+        }
+        return out
+    }
+    private var mergeText: String {
+        sameName.map { g in g.joined(separator: " and ") + " are both named \(names[g[0]]?.trimmingCharacters(in: .whitespaces) ?? "")." }.joined(separator: " ")
+            + " Their lines will combine into one speaker. This can't be undone."
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -233,9 +250,15 @@ struct SpeakersSheet: View {
                     .font(.system(size: 11.5)).foregroundColor(Theme.soft).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 250, alignment: .leading)
                 Spacer()
                 Button("Cancel") { s.renaming = nil }.buttonStyle(GhostButton()).keyboardShortcut(.cancelAction)
-                Button("Save names") { s.saveNames(rec, names); s.renaming = nil }.buttonStyle(SolidButton()).keyboardShortcut(.defaultAction)
+                Button("Save names") {
+                    if sameName.isEmpty { s.saveNames(rec, names); s.renaming = nil } else { confirmMerge = true }
+                }.buttonStyle(SolidButton()).keyboardShortcut(.defaultAction)
             }.padding(.horizontal, 28).padding(.vertical, 16)
         }
+        .alert("Merge these speakers?", isPresented: $confirmMerge) {
+            Button("Merge") { s.saveNames(rec, names, merge: sameName); s.renaming = nil }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text(mergeText) }
         .frame(width: 520, height: 560)
         .background(Theme.linen).foregroundColor(Theme.ink).tint(Theme.green)
         .onAppear { tf = s.loadTranscript(rec); names = tf?.names ?? [:] }

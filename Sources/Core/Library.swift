@@ -205,6 +205,8 @@ struct CallRow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(rec.title ?? s.timeTitle(rec)).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Text(subtitle).font(.system(size: 12)).foregroundColor(warn ? Theme.amber : Theme.soft).lineLimit(1)
+                    if let p = s.progress[rec.id] { Bar(value: p).padding(.top, 3) }
+                    else if s.transcribing == rec.id { Bar(value: s.transcribeProgress).padding(.top, 3) }
                 }
                 Spacer(minLength: 0)
                 trailing
@@ -241,6 +243,32 @@ struct CallRow: View {
     @ViewBuilder private var trailing: some View {
         if let p = s.progress[rec.id] { ProgressRing(progress: p) }
         else if rec.state == .uploaded { Image(systemName: "checkmark.icloud").font(.system(size: 13)).foregroundColor(Theme.green) }
+    }
+}
+
+/// Thin determinate bar; a sliding sliver when there is no figure yet (value nil).
+struct Bar: View {
+    let value: Double?
+    @State private var slide = false
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.line)
+                if let v = value { Capsule().fill(Theme.green).frame(width: max(6, g.size.width * v)).animation(.easeOut(duration: 0.3), value: v) }
+                else { Capsule().fill(Theme.green).frame(width: g.size.width * 0.3).offset(x: slide ? g.size.width * 0.7 : 0).onAppear { withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { slide = true } } }
+            }
+        }.frame(height: 4).clipShape(Capsule())
+    }
+}
+
+struct BarProgress: View {
+    let value: Double?
+    let label: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack { Text(label).font(.system(size: 12, weight: .semibold)); Spacer(); if let v = value { Text("\(Int(v * 100))%").font(.system(size: 12)).foregroundColor(Theme.soft).monospacedDigit() } }
+            Bar(value: value)
+        }
     }
 }
 
@@ -400,9 +428,11 @@ struct TranscriptState: View {
     @ObservedObject var s = AppState.shared
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let p = s.progress[rec.id] { BarProgress(value: p, label: "Uploading to \(s.config.bucket)").frame(maxWidth: 520).padding(.bottom, 6) }
             switch rec.transcript {
             case .pending:
-                Text(s.transcribing == rec.id ? Copy.writing + ". About a minute." : "Waiting for its turn to be written down.").font(.system(size: 15)).foregroundColor(Theme.soft)
+                Text(s.transcribing == rec.id ? Copy.writing + "…" : "Waiting for its turn to be written down.").font(.system(size: 15)).foregroundColor(Theme.soft)
+                if s.transcribing == rec.id { BarProgress(value: s.transcribeProgress, label: "Writing it down").frame(maxWidth: 520) }
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach([0.92, 0.7, 0.84, 0.5], id: \.self) { w in
                         RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.black.opacity(0.06)).frame(height: 12).frame(maxWidth: 520 * w, alignment: .leading)

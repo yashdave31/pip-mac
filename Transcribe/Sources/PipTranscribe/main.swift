@@ -154,18 +154,29 @@ enum Engine {
 
 var engine = Engine(arg("--engine") ?? "parakeet-v3")
 let modelsDir = arg("--models-dir").map { URL(fileURLWithPath: $0, isDirectory: true) }
+/// Length of each piece Whisper decodes on its own. 25 s suits the stock models; the Hinglish fine-tune was trained on short clips. PIP_CHUNK overrides it for tests.
+var chunkSeconds: Double = Double(ProcessInfo.processInfo.environment["PIP_CHUNK"] ?? "") ?? 25
 func report(_ f: Double) { print("progress \(f)"); fflush(stdout) }
+/// Whole-job progress for the app's progress bar: "tprogress 0.42". Whisper reports per 25 s piece; Parakeet is too quick to need it.
+var trackProgress: (Double) -> Void = { _ in }
+func reportTranscribe(_ f: Double) { print("tprogress \(min(1, max(0, f)))"); fflush(stdout) }
 
 /// Downloads (or finds) the whisper model folder, reporting progress.
 func whisperFolder(_ variant: String, _ repo: String) async throws -> URL {
-    try await WhisperKit.download(variant: variant, downloadBase: modelsDir, from: repo) { report($0.fractionCompleted) }
+    // Already on disk: use it. WhisperKit.download lists the Hugging Face repo every time, which fails offline even when the files are here.
+    if let base = modelsDir {
+        let dir = base.appendingPathComponent("models/\(repo)/\(variant)", isDirectory: true)
+        let fm = FileManager.default
+        if ["AudioEncoder", "TextDecoder", "MelSpectrogram"].allSatisfy({ fm.fileExists(atPath: dir.appendingPathComponent($0 + ".mlmodelc").path) }) { report(1); return dir }
+    }
+    return try await WhisperKit.download(variant: variant, downloadBase: modelsDir, from: repo) { report($0.fractionCompleted) }
 }
 
 /// --detect-language FILE: which language is spoken, per 30 s window (small whisper model). Prints "lang prob" lines. Dev aid and used by Automatic mode.
 if let file = arg("--detect-language"), case .whisper(let variant, let repo) = engine {
     do {
         let folder = try await whisperFolder(variant, repo)
-        let pipe = try await WhisperKit(WhisperKitConfig(modelFolder: folder.path, verbose: false, logLevel: .error, prewarm: false, load: true, download: false))
+        let pipe = try await WhisperKit(WhisperKitConfig(modelFolder: folder.path, computeOptions: computeFromEnv(), verbose: false, logLevel: .error, prewarm: false, load: true, download: false))
         let total = (try? AVAudioFile(forReading: URL(fileURLWithPath: file)))?.duration ?? 0
         var t = 0.0
         while t < max(total, 1) {
@@ -186,6 +197,7 @@ if let file = arg("--detect-language"), case .whisper(let variant, let repo) = e
 let parakeetLangs: Set<String> = ["en","bg","hr","cs","da","nl","et","fi","fr","de","el","hu","it","lv","lt","mt","pl","pt","ro","sk","sl","es","sv","ru","uk"]
 let userLangs: [String] = (arg("--languages") ?? "").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
 let defaultIndic = "whisper:openai_whisper-large-v3_947MB"   // keeps far more of the Hindi than the Turbo variant did on real calls
+let hinglishFill = (variant: "Oriserve_Whisper-Hindi2Hinglish-Prime_889MB", repo: "nitinh/whisperkit-hinglish-coreml")
 let hinglishPrompt = "Haan, theek hai. Main bol raha hoon ki yeh feature request wala meeting hai, usme global search discuss karna hai. Okay, let's do that."
 var forcedLanguage: String? = arg("--language")
 var promptText: String? = arg("--prompt")
@@ -281,7 +293,7 @@ do {
                 var timings: [(word: String, start: Float, end: Float)] = []
                 var t0 = 0.0
                 while t0 < max(total, 0.1) {
-                    let buf = try AudioProcessor.loadAudio(fromPath: path, startTime: t0, endTime: min(t0 + 25, total))
+                    let buf = try AudioProcessor.loadAudio(fromPath: path, startTime: t0, endTime: min(t0 + chunkSeconds, total))
                     let piece = AudioProcessor.convertBufferToArray(buffer: buf)
                     if piece.count > 8_000 {   // skip slivers under 0.5 s
                         var r = try await pipe.transcribe(audioArray: piece, decodeOptions: opts)
@@ -315,7 +327,8 @@ do {
                             }
                         }
                     }
-                    t0 += 25
+                    t0 += chunkSeconds
+                    trackProgress(t0 / max(total, 0.1))
                 }
                 let ws = timings.compactMap { t -> Word? in
                     let text = t.word.trimmingCharacters(in: .whitespaces)
@@ -329,9 +342,13 @@ do {
 
         var all: [Word] = []
         var duration = 0.0
+        let present = tracks.filter { $0.0 != nil && FileManager.default.fileExists(atPath: $0.0!) }.count
+        var done = 0
         for (path, who) in tracks.reversed() {   // call audio first: cleaner, and it sets the language for the mic track
             guard let path, FileManager.default.fileExists(atPath: path) else { continue }
             print("stage: transcribing \(who)"); fflush(stdout)
+            let base = done; trackProgress = { reportTranscribe((Double(base) + $0) / Double(present)) }
+            defer { done += 1 }
             let (ws, d) = try await transcribeTrack(path, who)
             duration = max(duration, d)
             all += ws
@@ -354,6 +371,27 @@ do {
             retry = try await attempt(.parakeet(.v3), nil, nil)
         } else { autoNote += ", retried without hint" }
         (all, duration) = retry
+    }
+    // Hinglish gap-fill: large-v3 skips stretches of fast code-mixed speech. A Hinglish fine-tune (short 6 s pieces) hears those stretches,
+    // so wherever large-v3 wrote nothing for 2.5 s+ on a track, take that model's words. large-v3 text is never replaced. Never fatal.
+    // Skipped offline-less (model not on disk and no network) and with PIP_NO_FILL=1.
+    if wasAuto, case .whisper(let v, _) = engine, v != hinglishFill.variant, hindiScript == "latin", forcedLanguage == "en",
+       ProcessInfo.processInfo.environment["PIP_NO_FILL"] == nil {
+        do {
+            print("stage: filling gaps with the Hinglish model"); fflush(stdout)
+            let saved = chunkSeconds; chunkSeconds = 6; defer { chunkSeconds = saved }
+            let (fill, _) = try await attempt(.whisper(variant: hinglishFill.variant, repo: hinglishFill.repo), "en", hinglishPrompt)
+            var added = 0
+            for who in Set(all.map { $0.who }) {
+                let mine = all.filter { $0.who == who }.sorted { $0.s < $1.s }
+                var gaps: [(Double, Double)] = []; var prev = 0.0
+                for w in mine { if w.s - prev > 2.5 { gaps.append((prev, w.s)) }; prev = max(prev, w.e) }
+                if audioSeconds - prev > 2.5 { gaps.append((prev, .infinity)) }
+                for w in fill where w.who == who && normWord(w.w).count > 0 && String(normWord(w.w)) != "nan" && gaps.contains(where: { $0.0 <= w.s && w.s < $0.1 }) { all.append(w); added += 1 }
+            }
+            autoNote += ", +\(added) words from Hinglish model"
+            print("hinglish fill: +\(added) words"); fflush(stdout)
+        } catch { print("hinglish fill skipped: \(error)"); fflush(stdout) }
     }
     all.sort { $0.s < $1.s }
     all = dropLoops(all)
@@ -388,4 +426,13 @@ do {
     print("done: \(all.count) words"); fflush(stdout)
 } catch {
     fail("transcription failed: \(error)")
+}
+
+/// Dev aid for speed tests: PIP_COMPUTE=gpu|all|ane picks the chips Whisper runs on. Unset = WhisperKit defaults (GPU mel, Neural Engine encoder and decoder).
+func computeFromEnv() -> ModelComputeOptions? {
+    switch ProcessInfo.processInfo.environment["PIP_COMPUTE"] {
+    case "gpu": return ModelComputeOptions(melCompute: .cpuAndGPU, audioEncoderCompute: .cpuAndGPU, textDecoderCompute: .cpuAndGPU)
+    case "all": return ModelComputeOptions(melCompute: .all, audioEncoderCompute: .all, textDecoderCompute: .all)
+    default: return nil
+    }
 }

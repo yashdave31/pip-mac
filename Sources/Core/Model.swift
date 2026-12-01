@@ -33,8 +33,15 @@ enum Transcriber {
             p.executableURL = helper
             p.arguments = ["--mic", mic.path, "--sys", sys.path, "--out", out.path, "--engine", engine, "--models-dir", SpeechModels.dir.path] + (engine == "auto" ? ["--languages", languages.joined(separator: ","), "--indic-model", indic, "--hindi-script", hindiScript] : [])
             p.qualityOfService = .utility
-            let err = Pipe(); p.standardError = err; p.standardOutput = FileHandle.nullDevice
+            let err = Pipe(); p.standardError = err
+            let out = Pipe(); p.standardOutput = out
+            out.fileHandleForReading.readabilityHandler = { h in
+                for line in (String(data: h.availableData, encoding: .utf8) ?? "").split(separator: "\n") where line.hasPrefix("tprogress ") {
+                    if let f = Double(line.dropFirst(10)) { Task { @MainActor in AppState.shared.transcribeProgress = f } }
+                }
+            }
             p.terminationHandler = { proc in
+                out.fileHandleForReading.readabilityHandler = nil
                 let msg = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
                 c.resume(returning: proc.terminationStatus == 0 ? nil : (msg.isEmpty ? "exit \(proc.terminationStatus)" : String(msg.suffix(300))))
             }
@@ -68,6 +75,7 @@ final class AppState: ObservableObject {
     @Published var screenOK = false
     @Published var micOK = false
     @Published var transcribing: UUID?      // recording being transcribed right now
+    @Published var transcribeProgress: Double?   // 0...1 while it runs; nil = no figure yet (Parakeet is quick, so it shows a moving bar)
     @Published var toast: String?
     @Published var currentTitle = ""        // optional name for the call being recorded
     var uploadRequested = Set<UUID>()      // calls the user chose to upload by hand (when auto-upload is off)
@@ -295,9 +303,9 @@ final class AppState: ObservableObject {
             update(id) { $0.transcript = .failed; $0.tError = "Transcriber helper is missing from the app" }
             logLine("transcribe failed: helper missing at \(helperURL.path)"); return
         }
-        transcribing = id
+        transcribing = id; transcribeProgress = nil
         let error = await Transcriber.run(helper: helperURL, mic: mic, sys: sys, out: transcriptURL(rec), engine: config.model, languages: config.languages, indic: config.indicModel, hindiScript: config.hindiScript)
-        transcribing = nil
+        transcribing = nil; transcribeProgress = nil
         if let e = error {
             update(id) { $0.transcript = .failed; $0.tError = e }
             logLine("transcribe failed \(rec.file): \(e)")
@@ -413,9 +421,16 @@ final class AppState: ObservableObject {
     }
 
     /// Saves speaker names ("Speaker 2" -> "Dan"), then re-uploads the transcript so the bucket copy has them too.
-    func saveNames(_ rec: Recording, _ names: [String: String]) {
+    /// `merge`: groups of speakers given the same name. Each group becomes one speaker ("You" wins, else the first), so their lines and icon combine.
+    func saveNames(_ rec: Recording, _ names: [String: String], merge: [[String]] = []) {
         guard var tf = loadTranscript(rec) else { return }
-        let clean = names.mapValues { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.value.isEmpty && $0.value != $0.key }
+        var gone = Set<String>()
+        for g in merge {
+            let keep = g.contains("You") ? "You" : g[0]
+            for i in tf.words.indices where g.contains(tf.words[i].who) { tf.words[i].who = keep }
+            gone.formUnion(g.filter { $0 != keep })
+        }
+        let clean = names.mapValues { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.value.isEmpty && $0.value != $0.key && !gone.contains($0.key) }
         tf.names = clean.isEmpty ? nil : clean
         guard let data = try? JSONEncoder().encode(tf) else { return }
         try? data.write(to: transcriptURL(rec), options: .atomic)
