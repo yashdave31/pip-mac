@@ -24,7 +24,6 @@ The app is ad-hoc signed, so macOS asks you to approve it once (System Settings,
 
 - `Sources/` : the menu bar agent and PipCore (recording, library, upload).
 - `Transcribe/` : `PipTranscribe`, the on-device transcription helper (FluidAudio, WhisperKit).
-- `website/` : the marketing site (`build.py` generates the pages).
 
 ## License
 
