@@ -8,7 +8,6 @@ A small macOS menu bar app that records your calls: screen, the other person's v
 - Private replay links that expire after 7 days.
 - Small menu bar app; the transcription helper starts after a call and exits when done.
 
-
 ## Build
 
 Needs macOS 14+ and the Swift toolchain (Xcode).
