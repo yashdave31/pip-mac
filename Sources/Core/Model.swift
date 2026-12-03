@@ -72,6 +72,11 @@ final class AppState: ObservableObject {
     @Published var progress: [UUID: Double] = [:]
     @Published var config = Config.load()
     @Published var hasSecret = Keychain.secret() != nil
+    @Published var hasAIKey = Keychain.aiKey() != nil
+    @Published var notesBusy: Set<UUID> = []          // calls whose notes are being written right now
+    @Published var notesError: [UUID: String] = [:]   // last notes problem per call, shown under the button
+    @Published var notesVersion = 0                   // bumped when notes change so views redraw
+    private var notesCache: [String: Notes] = [:]
     @Published var screenOK = false
     @Published var micOK = false
     @Published var transcribing: UUID?      // recording being transcribed right now
@@ -315,6 +320,44 @@ final class AppState: ObservableObject {
             if let tf = loadTranscript(rec) { update(id) { $0.speakers = Transcript.speakers(tf).count } }
             if ProcessInfo.processInfo.environment["PIP_KEEP_TRACKS"] == nil { try? fm.removeItem(at: mic); try? fm.removeItem(at: sys) }   // dev aid
             logLine("transcribed \(rec.file)")
+            if config.aiAuto, hasAIKey, let r = recordings.first(where: { $0.id == id }) { generateNotes(r) }
+        }
+    }
+
+    // MARK: AI notes (summary, minutes, action items, title)
+
+    func notesURL(_ rec: Recording) -> URL { transcriptDir.appendingPathComponent(stem(rec) + ".notes.json") }
+
+    func loadNotes(_ rec: Recording) -> Notes? {
+        let k = stem(rec)
+        if let n = notesCache[k] { return n }
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        guard let d = try? Data(contentsOf: notesURL(rec)), let n = try? dec.decode(Notes.self, from: d) else { return nil }
+        notesCache[k] = n
+        return n
+    }
+
+    /// Sends this call's transcript to the user's own OpenAI/OpenRouter account and saves what comes back. Only runs on request or with "automatic" on.
+    func generateNotes(_ rec: Recording) {
+        guard !notesBusy.contains(rec.id) else { return }
+        guard let key = Keychain.aiKey(), !key.isEmpty else { notesError[rec.id] = "Add your OpenAI or OpenRouter key in Settings first."; return }
+        guard let tf = loadTranscript(rec) else { return }
+        let c = config
+        notesBusy.insert(rec.id); notesError[rec.id] = nil
+        Task { @MainActor in
+            defer { notesBusy.remove(rec.id) }
+            do {
+                let n = try await NotesAI.generate(tf, provider: c.aiProvider, model: c.aiModel, key: key)
+                let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+                try enc.encode(n).write(to: notesURL(rec), options: .atomic)
+                notesCache[stem(rec)] = n; notesVersion += 1
+                if !n.title.isEmpty { update(rec.id) { if $0.title == nil { $0.title = n.title } }; saveHistory() }   // a name you gave the call is never overwritten
+                showToast("Notes ready")
+            } catch {
+                notesError[rec.id] = error.localizedDescription
+                logLine("notes failed for \(rec.file): \(error.localizedDescription)")
+                showToast("Couldn't write the notes. Open the call for details.")
+            }
         }
     }
 
@@ -466,7 +509,7 @@ final class AppState: ObservableObject {
         if let tf { others = Transcript.speakers(tf).filter { $0 != "You" }.map { Transcript.label($0, tf) } }
         let withText = others.isEmpty ? "" : " with " + (others.count > 1 ? others.dropLast().joined(separator: ", ") + " and " + others.last! : others[0])
         let sub = (humanDuration(rec.duration) ?? "A call") + withText
-        let html = Transcript.html(title: rec.title ?? dayTitle(rec), subtitle: (rec.title != nil ? dayTitle(rec) + ", " : "") + sub, transcript: tf, videoURL: up.presignedURL(key: key), expires: "This link expires in 7 days")
+        let html = Transcript.html(title: rec.title ?? dayTitle(rec), subtitle: (rec.title != nil ? dayTitle(rec) + ", " : "") + sub, transcript: tf, videoURL: up.presignedURL(key: key), expires: "This link expires in 7 days", notes: loadNotes(rec))
         let pageKey = String(key.dropLast(4)) + ".replay.html"
         Task { @MainActor in
             do {
@@ -495,10 +538,11 @@ final class AppState: ObservableObject {
 
     // MARK: settings
 
-    func save(config c: Config, secret: String) {
+    func save(config c: Config, secret: String, aiKey: String = "") {
         c.save()
         if !secret.isEmpty { Keychain.setSecret(secret) }
-        config = c; hasSecret = Keychain.secret() != nil
+        if !aiKey.isEmpty { Keychain.setAIKey(aiKey) }
+        config = c; hasSecret = Keychain.secret() != nil; hasAIKey = Keychain.aiKey() != nil
         DistributedNotificationCenter.default().postNotificationName(Notification.Name("ai.skima.replay.config"), object: nil, userInfo: nil, deliverImmediately: true)   // the menu bar part re-reads the shortcut
         drain()
     }

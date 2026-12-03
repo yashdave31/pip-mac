@@ -37,6 +37,13 @@ struct SettingsView: View {
     @State private var hkKey = 15
     @State private var hkMods = 6144
     @State private var hkLabel = "⌃⌥R"
+    @State private var aiProvider = "openai"
+    @State private var aiModel = "gpt-4o-mini"
+    @State private var aiKey = ""
+    @State private var aiAuto = false
+    @State private var aiModels: [String] = []      // the provider's own list, once loaded
+    @State private var aiModelsNote: String?
+    @State private var aiLoading = false
     @State private var testing = false
     @State private var result: (ok: Bool, text: String)?
 
@@ -123,6 +130,44 @@ struct SettingsView: View {
 
                     Rectangle().fill(Theme.line2).frame(height: 1).padding(.vertical, 14)
 
+                    // ---------- AI notes
+                    heading("AI notes", "A summary, minutes and action items for each person, written from the transcript. Optional.")
+                    Labeled(label: "Provider") {
+                        Segmented(options: [("openai", "OpenAI"), ("openrouter", "OpenRouter")], selection: $aiProvider)
+                            .onChange(of: aiProvider) { p in
+                                if p == "openrouter" && aiModel == "gpt-4o-mini" { aiModel = "openai/gpt-4o-mini" }
+                                if p == "openai" && aiModel == "openai/gpt-4o-mini" { aiModel = "gpt-4o-mini" }
+                                loadModels()
+                            }
+                    }
+                    HStack(alignment: .top, spacing: 18) {
+                        Labeled(label: "Model") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if aiModels.isEmpty {
+                                    TextField(aiProvider == "openrouter" ? "openai/gpt-4o-mini" : "gpt-4o-mini", text: $aiModel).fieldBox()
+                                } else {
+                                    Picker("", selection: $aiModel) {
+                                        ForEach(aiModels.contains(aiModel) ? aiModels : [aiModel] + aiModels, id: \.self) { Text($0).tag($0) }
+                                    }.labelsHidden().pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                HStack(spacing: 8) {
+                                    Button(aiLoading ? "Loading…" : (aiModels.isEmpty ? "Load model list" : "Refresh list")) { loadModels() }
+                                        .buttonStyle(SoftButton()).disabled(aiLoading)
+                                    if let n = aiModelsNote { Text(n).font(.system(size: 11.5)).foregroundColor(Theme.amber).lineLimit(2) }
+                                }
+                            }
+                        }
+                        Labeled(label: "Your API key") { SecureField(s.hasAIKey ? "Saved in your Keychain" : "", text: $aiKey).textFieldStyle(.plain).fieldBox() }
+                    }.padding(.top, 16)
+                    HStack(spacing: 10) {
+                        Text("Your own key, so the cost is on your account. The key stays in your Keychain. When you generate notes, that call's transcript is sent to \(aiProvider == "openrouter" ? "OpenRouter" : "OpenAI"). Nothing else is.")
+                            .font(.system(size: 11.5)).foregroundColor(Theme.soft).fixedSize(horizontal: false, vertical: true)
+                        if s.hasAIKey { Button("Remove key") { Keychain.setAIKey(""); s.hasAIKey = false; aiKey = "" }.buttonStyle(SoftButton()) }
+                    }.padding(.top, 10)
+                    ToggleRow(title: "Write notes after every call", detail: "Off by default. When on, every call's transcript is sent to \(aiProvider == "openrouter" ? "OpenRouter" : "OpenAI") as soon as it's written. When off, you press Generate notes on the calls you choose.", isOn: $aiAuto).padding(.top, 8)
+
+                    Rectangle().fill(Theme.line2).frame(height: 1).padding(.vertical, 14)
+
                     // ---------- Advanced (collapsed)
                     AdvancedSection(model: $model, transcribe: transcribe, video: $videoQuality, languages: $languages, indic: $indicModel, hindiScript: $hindiScript)
                 }.padding(.horizontal, 30).padding(.top, 22).padding(.bottom, 18)
@@ -133,7 +178,7 @@ struct SettingsView: View {
                 Button(testing ? "Testing…" : "Test connection") { runTest() }.buttonStyle(SoftButton()).disabled(testing || bucket.isEmpty || access.isEmpty)
                 Spacer()
                 Button("Cancel", action: close).buttonStyle(GhostButton()).keyboardShortcut(.cancelAction)
-                Button("Save") { s.save(config: draft(), secret: secret); close() }.buttonStyle(SolidButton())
+                Button("Save") { s.save(config: draft(), secret: secret, aiKey: aiKey.trimmingCharacters(in: .whitespacesAndNewlines)); close() }.buttonStyle(SolidButton())
                     .keyboardShortcut(.defaultAction).disabled(!canSave)
             }.padding(.horizontal, 30).padding(.vertical, 16)
         }
@@ -142,11 +187,31 @@ struct SettingsView: View {
         .onAppear(perform: load)
     }
 
+    /// Fills the model dropdown from the provider's own list. Uses the key typed above, else the saved one. Falls back to typing a model name.
+    private func loadModels() {
+        let provider = aiProvider
+        let typed = aiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = typed.isEmpty ? (Keychain.aiKey() ?? "") : typed
+        aiModels = []; aiModelsNote = nil
+        if provider == "openai" && key.isEmpty { aiModelsNote = "Add your key to load OpenAI's models, or type a model name."; return }
+        aiLoading = true
+        Task {
+            do {
+                let list = try await NotesAI.models(provider: provider, key: key)
+                guard provider == aiProvider else { return }   // user switched provider meanwhile
+                aiModels = list; aiModelsNote = list.isEmpty ? "The list came back empty. Type a model name." : nil
+            } catch { if provider == aiProvider { aiModelsNote = error.localizedDescription } }
+            aiLoading = false
+        }
+    }
+
     private func load() {
         let c = s.config
+        defer { loadModels() }
         endpoint = c.endpoint; region = c.region; bucket = c.bucket; prefix = c.prefix; access = c.accessKey
         ask = c.askConsent; transcribe = c.transcribe; offerCalls = c.offerCalls; model = c.model; autoUpload = c.autoUpload; videoQuality = c.videoQuality; languages = c.languages; indicModel = c.indicModel; hindiScript = c.hindiScript
         hkKey = c.hotkeyKey; hkMods = c.hotkeyMods; hkLabel = c.hotkeyLabel
+        aiProvider = c.aiProvider; aiModel = c.aiModel; aiAuto = c.aiAuto
         provider = c.endpoint.contains("googleapis") ? .gcs : (c.endpoint == "s3.amazonaws.com" ? .s3 : .other)
     }
 
@@ -159,6 +224,7 @@ struct SettingsView: View {
         c.accessKey = access.trimmingCharacters(in: .whitespaces)
         c.askConsent = ask; c.transcribe = transcribe; c.offerCalls = offerCalls; c.model = model; c.autoUpload = autoUpload; c.videoQuality = videoQuality; c.languages = languages; c.indicModel = indicModel; c.hindiScript = hindiScript
         c.hotkeyKey = hkKey; c.hotkeyMods = hkMods; c.hotkeyLabel = hkLabel
+        c.aiProvider = aiProvider; c.aiModel = aiModel.trimmingCharacters(in: .whitespaces).isEmpty ? Config().aiModel : aiModel.trimmingCharacters(in: .whitespaces); c.aiAuto = aiAuto
         return c
     }
 

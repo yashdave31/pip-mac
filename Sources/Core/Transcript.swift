@@ -95,7 +95,8 @@ enum Transcript {
     """
 
     /// Self-contained replay page: video + searchable transcript + basic chapters. Only the video (and a web font) load from outside.
-    static func html(title: String, subtitle: String, transcript: TFile?, videoURL: String, expires: String? = nil) -> String {
+    static func html(title: String, subtitle: String, transcript: TFile?, videoURL: String, expires: String? = nil, notes: Notes? = nil) -> String {
+        let notesBlock = notes.map { $0.html(attendees: transcript.map { t in speakers(t).map { label($0, t) } } ?? []) } ?? ""
         var json = "null"
         if let transcript, let d = try? JSONEncoder().encode(transcript), let s = String(data: d, encoding: .utf8) {
             json = s.replacingOccurrences(of: "</", with: "<\\/")   // can't close the <script> early
@@ -132,10 +133,17 @@ enum Transcript {
         .av{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:10.5px;font-weight:700;flex:none}
         .who{font-size:13.5px;font-weight:650}.ts{border:0;background:none;color:var(--soft);cursor:pointer;font:12px "Geist Mono",ui-monospace,monospace;padding:0 0 0 6px}.ts:hover{color:var(--green)}
         .t p{margin:3px 0 0;font-size:15px;line-height:1.55;max-width:58ch}mark{background:var(--tint2);color:inherit;border-radius:3px;padding:0 2px}
+        .notes{max-width:1440px;margin:28px auto 0;padding:22px 40px;background:var(--card);border-radius:18px;box-shadow:inset 0 0 0 1px var(--line);width:calc(100% - 80px)}
+        .nh{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}.nh h2{margin:0;font-size:19px;font-weight:650;letter-spacing:-.4px}.ai{font-size:12.5px;color:var(--soft)}
+        .att{margin-top:8px;font-size:13.5px;color:var(--soft)}.sum{margin:12px 0 0;font-size:15.5px;line-height:1.6;max-width:80ch}
+        .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:22px;margin-top:16px}.cols h3{margin:0 0 6px;font-size:12.5px;font-weight:650;color:var(--soft);text-transform:uppercase;letter-spacing:.4px}
+        .cols ul{margin:0 0 10px;padding-left:18px}.cols li{margin:3px 0;font-size:14.5px}.cols .who{font-size:14px;font-weight:650;margin-top:6px}
+        @media (max-width:720px){.notes{width:calc(100% - 36px);padding:18px}}
         .none{color:var(--soft);padding:14px}footer{color:var(--soft);font-size:12.5px;text-align:center;padding:18px 40px 26px}
         @media (max-width:720px){header,main{padding-left:18px;padding-right:18px}.tx{height:520px}}
         </style></head><body>
         <header><div class="logo">\(birdSVG)</div><span class="brand">Pip</span><span class="sp"></span>\(expiryChip)</header>
+        \(notesBlock)
         <main><section class="player"><h1>\(esc(title))</h1><div class="sub">\(esc(subtitle))</div>
         <video id="v" controls preload="metadata" src="\(esc(videoURL))"></video><div id="chapters"></div></section>
         <section class="tx" id="tx"><div class="bar"><input id="q" placeholder="Search what was said" aria-label="Search what was said"><div class="legend" id="legend"></div></div><div id="list"></div></section></main>

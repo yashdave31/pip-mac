@@ -349,7 +349,10 @@ struct CallDetail: View {
             header.padding(.horizontal, 34).padding(.top, 46)
             Group {
                 if let tf = s.loadTranscript(rec) {
-                    TranscriptView(tf: tf, query: s.query)
+                    VStack(spacing: 14) {
+                        NotesCard(rec: rec).padding(.horizontal, 34)
+                        TranscriptView(tf: tf, query: s.query)
+                    }
                 } else {
                     TranscriptState(rec: rec)
                 }
@@ -450,6 +453,69 @@ struct TranscriptState: View {
             }
             Spacer()
         }.padding(.horizontal, 34).padding(.top, 6).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// AI notes for a call: Generate / Regenerate, and the notes once they exist.
+struct NotesCard: View {
+    let rec: Recording
+    @ObservedObject var s = AppState.shared
+    @State private var open = true
+
+    var body: some View {
+        let _ = s.notesVersion
+        let notes = s.loadNotes(rec)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("Notes").font(.system(size: 13, weight: .semibold))
+                Spacer()
+                if s.notesBusy.contains(rec.id) {
+                    ProgressView().controlSize(.small)
+                    Text("Writing notes…").font(.system(size: 12)).foregroundColor(Theme.soft)
+                } else if s.hasAIKey {
+                    Button(notes == nil ? "Generate notes" : "Regenerate") { s.generateNotes(rec) }.buttonStyle(SoftButton())
+                } else {
+                    Text("Add an OpenAI or OpenRouter key in Settings to write notes.").font(.system(size: 12)).foregroundColor(Theme.soft)
+                }
+                if notes != nil {
+                    Button { open.toggle() } label: { Image(systemName: open ? "chevron.up" : "chevron.down") }.buttonStyle(IconButton())
+                        .accessibilityLabel(open ? "Hide notes" : "Show notes")
+                }
+            }
+            if let e = s.notesError[rec.id] { Text(e).font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.amber).fixedSize(horizontal: false, vertical: true) }
+            if open, let n = notes {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !n.summary.isEmpty { Text(n.summary).font(.system(size: 14)).lineSpacing(3) }
+                        section("Discussed", n.discussed)
+                        section("Decisions", n.decisions)
+                        if !n.actions.isEmpty {
+                            Text("Action items").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.soft)
+                            ForEach(Array(Set(n.actions.map(\.who))).sorted(), id: \.self) { who in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(who).font(.system(size: 13, weight: .semibold))
+                                    ForEach(Array(n.actions.filter { $0.who == who }.enumerated()), id: \.offset) { _, a in
+                                        Text("• " + a.item).font(.system(size: 13.5))
+                                    }
+                                }
+                            }
+                        }
+                        Text("Written by AI (\(n.model)). Check it against the transcript. Rename speakers, then Regenerate, to use real names.")
+                            .font(.system(size: 11)).foregroundColor(Theme.soft)
+                    }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }.frame(maxHeight: 260)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading).card()
+    }
+
+    @ViewBuilder private func section(_ title: String, _ items: [String]) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.soft)
+                ForEach(Array(items.enumerated()), id: \.offset) { _, t in Text("• " + t).font(.system(size: 13.5)) }
+            }
+        }
     }
 }
 

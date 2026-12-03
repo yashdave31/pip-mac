@@ -20,6 +20,9 @@ struct Config: Codable {
     var languages = ["en"]                     // languages you speak on calls (Automatic uses them to pick a model)
     var indicModel = "whisper:openai_whisper-large-v3_947MB"   // what Automatic uses for languages Parakeet can't do
     var hindiScript = "devanagari"             // "devanagari" or "latin" (Hinglish)
+    var aiProvider = "openai"                  // AI notes: "openai" or "openrouter" (the key itself lives in the Keychain)
+    var aiModel = "gpt-4o-mini"                // OpenRouter ids look like "openai/gpt-4o-mini"
+    var aiAuto = false                         // write notes after every call; off = only when you press Generate notes
 
     init() {}
     // tolerant decode so adding a field never wipes saved settings
@@ -42,6 +45,9 @@ struct Config: Codable {
         hotkeyKey = try c.decodeIfPresent(Int.self, forKey: .hotkeyKey) ?? hotkeyKey
         hotkeyMods = try c.decodeIfPresent(Int.self, forKey: .hotkeyMods) ?? hotkeyMods
         hotkeyLabel = try c.decodeIfPresent(String.self, forKey: .hotkeyLabel) ?? hotkeyLabel
+        aiProvider = try c.decodeIfPresent(String.self, forKey: .aiProvider) ?? aiProvider
+        aiModel = try c.decodeIfPresent(String.self, forKey: .aiModel) ?? aiModel
+        aiAuto = try c.decodeIfPresent(Bool.self, forKey: .aiAuto) ?? aiAuto
     }
 
     static let dir: URL = {
@@ -61,8 +67,9 @@ struct Config: Codable {
 enum Keychain {
     private static let service = "ai.skima.recorder"
     private static let account = "secret-key"
+    private static let aiAccount = "ai-notes-key"   // your OpenAI / OpenRouter key
 
-    static func secret() -> String? {
+    static func secret(_ account: String = account) -> String? {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrService as String: service,
                                 kSecAttrAccount as String: account,
@@ -73,7 +80,10 @@ enum Keychain {
         return String(data: d, encoding: .utf8)
     }
 
-    static func setSecret(_ s: String) {
+    static func aiKey() -> String? { secret(aiAccount) }
+    static func setAIKey(_ s: String) { setSecret(s, aiAccount) }
+
+    static func setSecret(_ s: String, _ account: String = account) {
         let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                    kSecAttrService as String: service,
                                    kSecAttrAccount as String: account]
