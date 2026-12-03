@@ -6,7 +6,17 @@ A small macOS menu bar app that records your calls: screen, the other person's v
 - On-device transcription: Parakeet (fast, English and European languages) or Whisper (Hindi, Hinglish and more). Automatic mode picks one per call.
 - Speaker labels ("You", "Speaker 1", ...) you can rename; searchable across all calls.
 - Private replay links that expire after 7 days.
+- Optional AI notes: a summary, minutes (discussed, decisions) and action items per person, with your own OpenAI or OpenRouter key.
 - Small menu bar app; the transcription helper starts after a call and exits when done.
+
+## AI notes (optional)
+
+Off until you add a key. In Settings, under AI notes, pick OpenAI or OpenRouter, choose a model from the provider's own list, and paste your API key (it stays in your Keychain; you pay the provider directly).
+
+- Press **Generate notes** on a call to get a title, summary, what was discussed, decisions, and action items grouped by person. Names are the speaker labels in the transcript, so rename speakers and press Regenerate for real names.
+- Notes are shown at the top of the replay page when you copy a share link, so generate them first.
+- Nothing is sent unless you press the button. The **Write notes after every call** switch is off by default; when on, each call's transcript goes to the provider you chose as soon as it is written.
+- Only the transcript text is sent, never audio or video. Notes are written by AI, so check them against the transcript.
 
 ## Build
 
