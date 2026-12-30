@@ -57,6 +57,7 @@ jobs:
         run: |
           codesign --verify --deep --strict Pip.app
           test -x Pip.app/Contents/Helpers/PipTranscribe
+          test -x Pip.app/Contents/Helpers/pip-tinyasr
           test -x Pip.app/Contents/Helpers/PipCore.app/Contents/MacOS/PipCore
 
       - name: Self-test request signing

@@ -34,11 +34,12 @@ enum SpeechModels {
     ]
     static func languageName(_ code: String) -> String { languages.first { $0.code == code }?.name ?? code }
     /// Which engine Automatic uses for a language.
-    static func engineFor(_ code: String) -> String { parakeetLanguages.contains(code) ? "Parakeet (on this Mac)" : "Whisper (on this Mac)" }
+    static func engineFor(_ code: String) -> String { parakeetLanguages.contains(code) ? "Parakeet (on this Mac)" : code == "hi" ? "TinyASR or Whisper (on this Mac)" : "Whisper (on this Mac)" }
 
     /// Choices for "model for other languages".
     static let indicChoices: [SpeechModel] = [
-        .init(id: "whisper:openai_whisper-large-v3_947MB", name: "Whisper Large v3", detail: "Keeps the most Hindi. Slower: about as long as the call itself. The default.", size: "947 MB"),
+        .init(id: "tinyasr", name: "TinyASR (Hindi + English)", detail: "Best on Hinglish in our tests, and very fast. Writes Hindi in Devanagari; with Latin letters chosen, Whisper is used instead. The default.", size: "70 MB"),
+        .init(id: "whisper:openai_whisper-large-v3_947MB", name: "Whisper Large v3", detail: "Keeps the most Hindi. Slower: about as long as the call itself.", size: "947 MB"),
         .init(id: "whisper:openai_whisper-large-v3-v20240930_turbo_632MB", name: "Whisper Large v3 Turbo", detail: "Faster and smaller, but skips some Hindi.", size: "632 MB"),
         .init(id: "whisper:openai_whisper-small_216MB", name: "Whisper Small", detail: "Lighter and quicker, rougher on Hindi.", size: "216 MB"),
         .init(id: "whisper:Oriserve_Whisper-Hindi2Hinglish-Prime_889MB@nitinh/whisperkit-hinglish-coreml", name: "Hinglish fine-tune (experimental)", detail: "Tuned for Hindi written in Latin letters. Can repeat itself and skip stretches.", size: "889 MB"),
@@ -65,6 +66,7 @@ enum SpeechModels {
             let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FluidAudio/Models")
             return has(base, id == "parakeet-v2" ? "0.6b-v2" : "0.6b-v3")
         }
+        if id == "tinyasr" { return ["hi-mr-ur.tzf", "en-ru-uk.tzf", "silero_vad.onnx"].allSatisfy { fm.fileExists(atPath: dir.appendingPathComponent("tinyasr/" + $0).path) } }
         guard id.hasPrefix("whisper:") else { return false }
         let rest = String(id.dropFirst(8)).split(separator: "@", maxSplits: 1).map(String.init)
         let repo = rest.count > 1 ? rest[1] : "argmaxinc/whisperkit-coreml"

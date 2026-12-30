@@ -18,7 +18,7 @@ struct Config: Codable {
     var autoUpload = true                      // upload right after the call is transcribed; off = upload by hand
     var model = "auto"                         // speech engine id: auto, parakeet-v3, parakeet-v2, whisper:<variant>
     var languages = ["en"]                     // languages you speak on calls (Automatic uses them to pick a model)
-    var indicModel = "whisper:openai_whisper-large-v3_947MB"   // what Automatic uses for languages Parakeet can't do
+    var indicModel = "tinyasr"   // what Automatic uses for languages Parakeet can't do
     var hindiScript = "devanagari"             // "devanagari" or "latin" (Hinglish)
     var aiProvider = "openai"                  // AI notes: "openai" or "openrouter" (the key itself lives in the Keychain)
     var aiModel = "gpt-4o-mini"                // OpenRouter ids look like "openai/gpt-4o-mini"

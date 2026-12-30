@@ -134,9 +134,10 @@ func fail(_ msg: String) -> Never {
 }
 
 enum Engine {
-    case parakeet(AsrModelVersion), whisper(variant: String, repo: String), auto
+    case parakeet(AsrModelVersion), whisper(variant: String, repo: String), tinyasr, auto
     init(_ id: String) {
         if id == "auto" { self = .auto }
+        else if id == TinyASR.id { self = .tinyasr }
         else if id == "parakeet-v2" { self = .parakeet(.v2) }
         else if id.hasPrefix("whisper:") {
             let rest = String(id.dropFirst("whisper:".count)).split(separator: "@", maxSplits: 1).map(String.init)
@@ -147,6 +148,7 @@ enum Engine {
         switch self {
         case .parakeet(let v): return v == .v2 ? "parakeet-tdt-0.6b-v2" : "parakeet-tdt-0.6b-v3"
         case .whisper(let v, _): return "whisper:" + v
+        case .tinyasr: return "tinyasr hi+en"
         case .auto: return "auto"
         }
     }
@@ -196,7 +198,8 @@ if let file = arg("--detect-language"), case .whisper(let variant, let repo) = e
 // language-ID model (30 s windows) and send Hindi-family calls to a multilingual Whisper model; everything else stays on Parakeet.
 let parakeetLangs: Set<String> = ["en","bg","hr","cs","da","nl","et","fi","fr","de","el","hu","it","lv","lt","mt","pl","pt","ro","sk","sl","es","sv","ru","uk"]
 let userLangs: [String] = (arg("--languages") ?? "").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-let defaultIndic = "whisper:openai_whisper-large-v3_947MB"   // keeps far more of the Hindi than the Turbo variant did on real calls
+let defaultIndic = TinyASR.id
+let defaultWhisper = "whisper:openai_whisper-large-v3_947MB"   // for other languages, and Hindi in Latin letters   // keeps far more of the Hindi than the Turbo variant did on real calls
 let hinglishFill = (variant: "Oriserve_Whisper-Hindi2Hinglish-Prime_889MB", repo: "nitinh/whisperkit-hinglish-coreml")
 let hinglishPrompt = "Haan, theek hai. Main bol raha hoon ki yeh feature request wala meeting hai, usme global search discuss karna hai. Okay, let's do that."
 var forcedLanguage: String? = arg("--language")
@@ -208,18 +211,27 @@ var autoNote = ""
 func needsMoreThanParakeet() -> Bool { userLangs.contains { !parakeetLangs.contains($0) } }
 
 /// Decides the real engine for this call. Prints "auto: ..." lines the app logs.
-func resolveAuto(track: String?) async -> Engine {
-    guard needsMoreThanParakeet(), let track else { autoNote = "parakeet (your languages)"; return .parakeet(.v3) }
+func resolveAuto(tracks: [String]) async -> Engine {
+    guard needsMoreThanParakeet(), !tracks.isEmpty else { autoNote = "parakeet (your languages)"; return .parakeet(.v3) }
     do {
         let folder = try await whisperFolder("openai_whisper-base", "argmaxinc/whisperkit-coreml")
         let pipe = try await WhisperKit(WhisperKitConfig(modelFolder: folder.path, verbose: false, logLevel: .error, prewarm: false, load: true, download: false))
-        let total = (try? AVAudioFile(forReading: URL(fileURLWithPath: track)))?.duration ?? 0
-        var counts: [String: Int] = [:], n = 0, t = 0.0
-        while t < max(total, 1), n < 12 {
-            let buf = try AudioProcessor.loadAudio(fromPath: track, startTime: t, endTime: t + 30)
-            let r = try await pipe.detectLangauge(audioArray: AudioProcessor.convertBufferToArray(buffer: buf))
-            var l = r.language; if l == "ur" { l = "hi" }   // Hindi and Urdu sound the same to a language-ID model; Hinglish gets called either
-            counts[l, default: 0] += 1; n += 1; t += 30
+        // Every track is checked: your Hindi is on the mic even when the other side speaks English.
+        var counts: [String: Int] = [:], n = 0, best = -1.0
+        for track in tracks {
+            let total = (try? AVAudioFile(forReading: URL(fileURLWithPath: track)))?.duration ?? 0
+            var c: [String: Int] = [:], k = 0, t = 0.0
+            while t < max(total, 1), k < 12 {
+                let buf = try AudioProcessor.loadAudio(fromPath: track, startTime: t, endTime: t + 30)
+                let samples = AudioProcessor.convertBufferToArray(buffer: buf)
+                t += 30
+                if (samples.reduce(0) { $0 + $1 * $1 } / Float(max(samples.count, 1))).squareRoot() < 0.003 { continue }   // silence: a language guess on it means nothing
+                let r = try await pipe.detectLangauge(audioArray: samples)
+                var l = r.language; if l == "ur" { l = "hi" }   // Hindi and Urdu sound the same to a language-ID model; Hinglish gets called either
+                c[l, default: 0] += 1; k += 1
+            }
+            let share = Double(c.filter { !parakeetLangs.contains($0.key) }.values.reduce(0, +)) / Double(max(k, 1))
+            if share > best { best = share; counts = c; n = k }
         }
         let other = counts.filter { !parakeetLangs.contains($0.key) }
         let otherShare = Double(other.values.reduce(0, +)) / Double(max(n, 1))
@@ -232,7 +244,9 @@ func resolveAuto(track: String?) async -> Engine {
         }
         else if forcedLanguage == nil { forcedLanguage = dom }
         autoNote = "whisper (language: \(dom))"
-        let id = arg("--indic-model") ?? defaultIndic
+        var id = arg("--indic-model") ?? defaultIndic
+        if id == TinyASR.id && (dom != "hi" || hindiScript == "latin") { id = defaultWhisper }   // TinyASR here does Hindi, written in Devanagari
+        if id == TinyASR.id { autoNote = "tinyasr (language: hi)" }
         return Engine(id)
     } catch {
         print("auto: language check failed (\(error)); using parakeet"); autoNote = "parakeet (language check failed)"; return .parakeet(.v3)
@@ -244,11 +258,17 @@ if CommandLine.arguments.contains("--download") {
         switch engine {
         case .parakeet(let v): _ = try await AsrModels.downloadAndLoad(version: v) { report($0.fractionCompleted) }
         case .whisper(let variant, let repo): _ = try await whisperFolder(variant, repo)
+        case .tinyasr: _ = try await TinyASR.prepare(modelsDir) { report($0) }
         case .auto:
             _ = try await AsrModels.downloadAndLoad(version: .v3) { report($0.fractionCompleted * 0.4) }
             if needsMoreThanParakeet() {
                 _ = try await whisperFolder("openai_whisper-base", "argmaxinc/whisperkit-coreml")
-                if case .whisper(let v, let r) = Engine(arg("--indic-model") ?? defaultIndic) { _ = try await whisperFolder(v, r) }
+                let indic = Engine(arg("--indic-model") ?? defaultIndic)
+                if case .whisper(let v, let r) = indic { _ = try await whisperFolder(v, r) }
+                if case .tinyasr = indic {
+                    _ = try await TinyASR.prepare(modelsDir)
+                    if userLangs.contains(where: { $0 != "hi" && !parakeetLangs.contains($0) }) || hindiScript == "latin", case .whisper(let v, let r) = Engine(defaultWhisper) { _ = try await whisperFolder(v, r) }
+                }
             }
         }
         report(1); print("done"); exit(0)
@@ -259,7 +279,7 @@ guard let outPath = arg("--out") else { fail("usage: PipTranscribe --mic a.m4a -
 let tracks: [(String?, String)] = [(arg("--mic"), "You"), (arg("--sys"), "Them")]
 
 do {
-    if case .auto = engine { engine = await resolveAuto(track: [arg("--sys"), arg("--mic")].compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0) }) }
+    if case .auto = engine { engine = await resolveAuto(tracks: [arg("--sys"), arg("--mic")].compactMap { $0 }.filter { FileManager.default.fileExists(atPath: $0) }) }
     func attempt(_ e: Engine, _ hintLang: String?, _ hintPrompt: String?) async throws -> ([Word], Double) {
         print("stage: loading model (first run downloads it once)"); fflush(stdout)
         var transcribeTrack: (String, String) async throws -> ([Word], Double)
@@ -274,6 +294,9 @@ do {
                 let r = try await manager.transcribe(URL(fileURLWithPath: path), decoderState: &state)
                 return (words(from: r, who: who), r.duration)
             }
+        case .tinyasr:
+            let dir = try await TinyASR.prepare(modelsDir)
+            transcribeTrack = { path, who in try TinyASR.transcribe(path, who: who, dir: dir) { trackProgress($0) } }
         case .whisper(let variant, let repo):
             let folder = try await whisperFolder(variant, repo)
             let pipe = try await WhisperKit(WhisperKitConfig(modelFolder: folder.path, verbose: false, logLevel: .error, prewarm: false, load: true, download: false))

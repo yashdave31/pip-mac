@@ -3,7 +3,7 @@
 A small macOS menu bar app that records your calls: screen, the other person's voice and yours, in one video. It writes a transcript on your Mac and uploads the video and transcript to your own Google Cloud Storage or Amazon S3 bucket. No bot joins the call and there is no account.
 
 - Notices when your mic is in use and offers to record, or press Control+Option+R.
-- On-device transcription: Parakeet (fast, English and European languages) or Whisper (Hindi, Hinglish and more). Automatic mode picks one per call.
+- On-device transcription: Parakeet (fast, English and European languages), [TinyASR](https://github.com/dkaraush/tinyasr) (Hindi and Hinglish, about 70 MB of models) or Whisper (other languages). Automatic mode picks one per call.
 - Speaker labels ("You", "Speaker 1", ...) you can rename; searchable across all calls.
 - Private replay links that expire after 7 days.
 - Optional AI notes: a summary, minutes (discussed, decisions) and action items per person, with your own OpenAI or OpenRouter key.
@@ -20,7 +20,7 @@ Off until you add a key. In Settings, under AI notes, pick OpenAI or OpenRouter,
 
 ## Build
 
-Needs macOS 14+ and the Swift toolchain (Xcode).
+Needs macOS 14+, the Swift toolchain (Xcode) and Rust (`cargo`, for TinyASR).
 
 ```bash
 ./build.sh                 # builds Pip.app (menu bar agent + PipCore.app + PipTranscribe helper)
